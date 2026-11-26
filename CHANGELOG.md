@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.2.0-alpha.13
+
+- Animated the gradient on the actual wordmark text while sync is active, with a subtle idle tint and reduced-motion support.
+- Accepted Outlook Inbox continuations that use the well-known Inbox alias or equivalent encoding of the same folder ID.
+- Added cached attachment indicators and iCalendar export of visible cached events. Export does not yet encode recurrence rules.
+
 ## 0.2.0-alpha.12
 
 - Made the idle wordmark mostly neutral. Active sync brings out the gradient and shows an underline that clears when syncing stops.

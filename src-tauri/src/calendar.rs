@@ -1,6 +1,8 @@
 use crate::{StoreError, Workspace};
-use rusqlite::{TransactionBehavior, params};
+use chrono::{DateTime, Datelike, NaiveDate, Utc};
+use rusqlite::{TransactionBehavior, params, types::Type};
 use serde::{Deserialize, Serialize};
+use std::{io, time::SystemTime};
 
 #[derive(Serialize)]
 pub struct Event {
@@ -43,6 +45,32 @@ impl Workspace {
             })
         })
     }
+    /// Export the calendar's visible cached events, without expanding or encoding recurrence.
+    pub fn export_calendar_ics(&self) -> rusqlite::Result<String> {
+        let stamp = DateTime::<Utc>::from(SystemTime::now()).format("%Y%m%dT%H%M%SZ");
+        let mut output =
+            String::from("BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//inkwell//Calendar//EN\r\n");
+        for Event { id, fields, .. } in self.events(None, None)? {
+            let (start, end) = export_dates(id, &fields)?;
+            output.push_str("BEGIN:VEVENT\r\n");
+            push_content_line(&mut output, &format!("UID:inkwell-{id}@localhost"));
+            push_content_line(&mut output, &format!("DTSTAMP:{stamp}"));
+            let value_type = if fields.all_day { ";VALUE=DATE" } else { "" };
+            push_content_line(&mut output, &format!("DTSTART{value_type}:{start}"));
+            push_content_line(&mut output, &format!("DTEND{value_type}:{end}"));
+            for (name, value) in [
+                ("SUMMARY", &fields.title),
+                ("LOCATION", &fields.location),
+                ("DESCRIPTION", &fields.notes),
+            ] {
+                push_content_line(&mut output, &format!("{name}:{}", escape_text(value)));
+            }
+            output.push_str("END:VEVENT\r\n");
+        }
+        output.push_str("END:VCALENDAR\r\n");
+        Ok(output)
+    }
+
     pub fn open_for_calendar(path: &std::path::Path) -> Result<Self, StoreError> {
         Self::connect(path, true)
     }
@@ -147,4 +175,76 @@ impl Workspace {
         tx.commit()?;
         Ok(())
     }
+}
+
+fn export_dates(id: i64, fields: &EventFields) -> rusqlite::Result<(String, String)> {
+    let invalid = |column| {
+        rusqlite::Error::FromSqlConversionFailure(
+            column,
+            Type::Text,
+            Box::new(io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!("Calendar event {id} has an invalid start or end date."),
+            )),
+        )
+    };
+    let format = |value: &str| {
+        if fields.all_day {
+            let date = NaiveDate::parse_from_str(value, "%Y-%m-%d")
+                .or_else(|_| DateTime::parse_from_rfc3339(value).map(|time| time.date_naive()))
+                .ok()?;
+            // All-day values are civil dates; the stored end is already exclusive.
+            (1..=9999)
+                .contains(&date.year())
+                .then(|| date.format("%Y%m%d").to_string())
+        } else {
+            let time = DateTime::parse_from_rfc3339(value).ok()?.to_utc();
+            (1..=9999)
+                .contains(&time.year())
+                .then(|| time.format("%Y%m%dT%H%M%SZ").to_string())
+        }
+    };
+    let start = format(&fields.start).ok_or_else(|| invalid(2))?;
+    let end = format(&fields.end).ok_or_else(|| invalid(3))?;
+    // Compare at iCalendar's resolution so even sub-second input cannot emit an invalid DTEND.
+    if end <= start {
+        return Err(invalid(3));
+    }
+    Ok((start, end))
+}
+
+fn escape_text(value: &str) -> String {
+    let mut escaped = String::with_capacity(value.len());
+    let mut chars = value.chars().peekable();
+    while let Some(ch) = chars.next() {
+        match ch {
+            '\r' => {
+                chars.next_if_eq(&'\n');
+                escaped.push_str("\\n");
+            }
+            '\n' => escaped.push_str("\\n"),
+            '\\' | ',' | ';' => {
+                escaped.push('\\');
+                escaped.push(ch);
+            }
+            '\t' => escaped.push(ch),
+            ch if ch.is_ascii_control() => escaped.push('\u{fffd}'),
+            _ => escaped.push(ch),
+        }
+    }
+    escaped
+}
+
+fn push_content_line(output: &mut String, line: &str) {
+    let mut width = 0;
+    for ch in line.chars() {
+        let bytes = ch.len_utf8();
+        if width + bytes > 75 {
+            output.push_str("\r\n ");
+            width = 1;
+        }
+        output.push(ch);
+        width += bytes;
+    }
+    output.push_str("\r\n");
 }

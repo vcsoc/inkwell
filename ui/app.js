@@ -106,6 +106,12 @@ function mailRow(data) {
   const sender = element('span', data.sender || '(Unknown sender)', 'sender');
   const date = element('time', formatDate(data.date), 'date');
   const subject = element('span', data.subject || '(No subject)', 'subject');
+  if (data.has_attachments === true) {
+    const clip = element('span', ' 📎', 'date');
+    clip.title = 'Has attachments';
+    clip.setAttribute('aria-label', 'Has attachments');
+    subject.append(clip);
+  }
   if (data.starred) subject.append(element('span', ' [Starred]', 'date'));
   row.append(sender, date, subject);
   row.onclick = () => openMessage(data.id, row);
@@ -379,7 +385,7 @@ $('refresh').onclick = () => { if (state.view !== 'theme') void refresh(); };
 const syncButton = $('sync-inbox');
 const syncStatus = $('sync-status');
 const syncNotice = $('sync-notice');
-let syncTimer, noticeDismissed = false;
+let syncTimer, syncRequest = 0, noticeDismissed = false;
 $('dismiss-sync').onclick = () => { noticeDismissed = true; syncNotice.hidden = true; };
 const sidebarToggle = $('toggle-sidebar');
 function setSidebar(collapsed) {
@@ -408,14 +414,20 @@ function showInboxJob(job) {
   else if (job.inserted && state.view === 'mail') void refresh();
 }
 async function pollInboxJob() {
-  try { showInboxJob(await invoke('inbox_job_status')); }
-  catch (error) {
+  const ticket = ++syncRequest;
+  try {
+    const job = await invoke('inbox_job_status');
+    if (ticket === syncRequest) showInboxJob(job);
+  } catch (error) {
+    if (ticket !== syncRequest) return;
     syncNotice.hidden = noticeDismissed;
     syncStatus.textContent = 'Outlook sync status unavailable; retrying.';
     syncTimer = setTimeout(pollInboxJob, 2500);
   }
 }
 syncButton.onclick = async () => {
+  ++syncRequest;
+  clearTimeout(syncTimer);
   syncButton.disabled = true;
   noticeDismissed = false;
   try { showInboxJob(await invoke('start_inbox_job')); }

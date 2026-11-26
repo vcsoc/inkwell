@@ -40,16 +40,16 @@ button:disabled { opacity: .48; cursor: default; }
 .wordmark-mark { color: var(--sidebar-foreground); opacity: .84; font: 600 .45em/1 var(--body-font, sans-serif); letter-spacing: 0; margin-inline-start: .12em; vertical-align: super; }
 .wordmark-name { position: relative; }
 @supports (background-clip: text) {
-  .wordmark-name::after { content: attr(data-text) / ''; position: absolute; inset: 0; pointer-events: none; color: transparent; background-image: linear-gradient(100deg, var(--sidebar-foreground), var(--brand-hexagon) 38%, #3b82f6 58%, var(--sidebar-foreground)); background-size: 200% 100%; background-position: 45% 0; background-clip: text; opacity: .12; transition: opacity .35s ease; }
-  html[data-syncing='true'] .wordmark-name::after { opacity: 1; animation: brand-gradient 5s linear infinite alternate; }
+  .wordmark-name { display: inline-block; color: transparent; background-image: linear-gradient(100deg, var(--sidebar-foreground), color-mix(in srgb, var(--sidebar-foreground) 88%, var(--brand-hexagon)) 38%, color-mix(in srgb, var(--sidebar-foreground) 88%, #3b82f6) 58%, var(--sidebar-foreground)); background-size: 220% 100%; background-position: 45% 0; -webkit-background-clip: text; background-clip: text; }
+  html[data-syncing='true'] .wordmark-name { background-image: linear-gradient(100deg, var(--brand-hexagon), #3b82f6 36%, #8b5cf6 56%, var(--brand-hexagon)); animation: brand-gradient 3s linear infinite alternate; }
 }
 @keyframes brand-gradient { from { background-position: 0% 0; } to { background-position: 100% 0; } }
 html[data-syncing='true'] .wordmark::after { content: ''; position: absolute; inset: auto 0 -3px; height: 2px; border-radius: 2px; background: linear-gradient(90deg, var(--brand-hexagon), #3b82f6); }
-@media (prefers-reduced-motion: reduce) { .wordmark .wordmark-name::after { animation: none !important; transition: none; } }
+@media (prefers-reduced-motion: reduce) { html[data-syncing='true'] .wordmark-name { animation: none; } }
 .notification-bar { grid-area: 2 / 2; min-width: 0; display: flex; align-items: center; gap: 8px; padding: 3px 10px; background: var(--muted); color: var(--foreground); border-bottom: 1px solid var(--border); font-size: .85em; overflow-wrap: anywhere; }
 .notification-bar span { flex: 1; }
 .notification-bar button { min-height: 24px; padding: 1px 7px; }
-@media (forced-colors: active) { .wordmark { color: CanvasText; background: none; } }
+@media (forced-colors: active) { .wordmark, html .wordmark .wordmark-name { color: CanvasText; background: none; animation: none; } html[data-syncing='true'] .wordmark::after { background: CanvasText; } }
 .edition, .section-label { color: var(--muted-foreground); font-size: 11px; font-weight: 600; letter-spacing: .09em; }
 main { grid-area: 3 / 2; min-width: 0; min-height: 0; display: grid; grid-template-columns: minmax(17rem, 38%) minmax(0, 1fr); }
 #workspace-sidebar { grid-area: 2 / 1 / 4 / 2; min-height: 0; }

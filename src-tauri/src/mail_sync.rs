@@ -434,6 +434,32 @@ fn valid_id(id: &str) -> bool {
     !id.is_empty() && id.len() <= 2048 && id.bytes().all(|b| b.is_ascii_graphic())
 }
 
+fn inbox_route(path: &str, expected: &str) -> bool {
+    let folder = |path: &str| -> Option<Vec<u8>> {
+        let raw = path
+            .strip_prefix("/v1.0/me/mailFolders/")?
+            .strip_suffix("/messages")?;
+        if raw.is_empty() || raw.contains('/') {
+            return None;
+        }
+        let mut bytes = raw.bytes();
+        let mut decoded = Vec::with_capacity(raw.len());
+        while let Some(byte) = bytes.next() {
+            if byte == b'%' {
+                let hi = char::from(bytes.next()?).to_digit(16)?;
+                let lo = char::from(bytes.next()?).to_digit(16)?;
+                decoded.push((hi * 16 + lo) as u8);
+            } else {
+                decoded.push(byte);
+            }
+        }
+        Some(decoded)
+    };
+    folder(path).is_some_and(|id| {
+        id.eq_ignore_ascii_case(b"inbox") || folder(expected).is_some_and(|value| value == id)
+    })
+}
+
 fn continuation(raw: &str, inbox_path: &str) -> Result<Url, SyncError> {
     // Check raw syntax as well as the parsed URL: its normalizer tolerates backslashes,
     // strips some control characters, and can erase empty user information.
@@ -445,12 +471,14 @@ fn continuation(raw: &str, inbox_path: &str) -> Result<Url, SyncError> {
         || !raw
             .strip_prefix(GRAPH)
             .and_then(|tail| tail.split_once('?'))
-            .is_some_and(|(path, _)| path == inbox_path)
+            .is_some_and(|(path, _)| inbox_route(path, inbox_path))
     {
         return Err(SyncError::UnsafeLink);
     }
     let url = Url::parse(raw).map_err(|_| SyncError::UnsafeLink)?;
-    if url.path() != inbox_path || url.fragment().is_some() || url.query().is_none_or(str::is_empty)
+    if !inbox_route(url.path(), inbox_path)
+        || url.fragment().is_some()
+        || url.query().is_none_or(str::is_empty)
     {
         return Err(SyncError::UnsafeLink);
     }
@@ -884,6 +912,35 @@ mod tests {
         assert!(unchanged);
         let counts: (i64,i64,i64,i64) = db.query_row("SELECT (SELECT count(*) FROM messages), (SELECT count(*) FROM provider_jobs), (SELECT sum(present) FROM message_attachment_status), (SELECT count(*) FROM mail_sync_state WHERE next_url='archive-next' AND delta_url='archive-delta')", [], |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?))).unwrap();
         assert_eq!(counts, (3, 6, 1, 1));
+    }
+
+    #[test]
+    fn follows_inbox_alias_without_rewriting_cursor() {
+        let mut fetched = Vec::new();
+        let alias =
+            "https://graph.microsoft.com/v1.0/me/mailFolders/Inbox/messages?$skiptoken=a%2Bb%3D";
+        let mut committed = 0;
+        walk_inbox(
+            "cached-inbox",
+            |url| {
+                fetched.push(url.to_string());
+                Ok(if fetched.len() == 1 {
+                    json!({"value": [], "@odata.nextLink": alias})
+                } else {
+                    json!({"value": []})
+                }
+                .to_string()
+                .into_bytes())
+            },
+            |_, _| {
+                committed += 1;
+                Ok(())
+            },
+        )
+        .unwrap();
+        assert_eq!(fetched[1], alias);
+        assert_eq!(committed, 2);
+        assert!(continuation("https://graph.microsoft.com/v1.0/me/mailFolders/id%2f%2B%3D%3D/messages?$skiptoken=2", "/v1.0/me/mailFolders/id%2F+==/messages").is_ok());
     }
 
     #[test]

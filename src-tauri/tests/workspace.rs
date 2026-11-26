@@ -45,7 +45,7 @@ fn reads_bookmarked_folders_and_existing_wal_without_mutating_the_store() {
          INSERT INTO remote_folders VALUES (2,1,'Archive','archive','a',''), (3,1,'Inbox','inbox','b',''), (4,1,'Archive/Child','','c','a');
          INSERT INTO local_folders VALUES (1,'Working','archive');
          INSERT INTO contacts VALUES (1,'First','first@example.test','Example','');
-         INSERT INTO events(id,title,start,end,location) VALUES (1,'Event','2026-01-01','2026-01-02','Here');
+         INSERT INTO events(id,title,start,end,location) VALUES (1,'Event','2026-01-01T09:00:00-05:00','2026-01-01T10:00:00-05:00','Here');
          INSERT INTO messages VALUES
            (1,'remote','A','B','100% done','<script>literal text</script>','2026-01-01',1,0,2,NULL,0),
            (2,'remote','A','B','Inbox to archive','Other','2026-01-01',0,1,3,2,1),
@@ -63,7 +63,29 @@ fn reads_bookmarked_folders_and_existing_wal_without_mutating_the_store() {
     let folders = db.folders().unwrap();
     assert!(folders.iter().any(|folder| folder.key == "remote:2"));
     assert!(folders.iter().any(|folder| folder.key == "local-1"));
-    assert_eq!(db.messages("archive", "", 0).unwrap().rows.len(), 2);
+    let archive = db.messages("archive", "", 0).unwrap();
+    assert_eq!(archive.rows.len(), 2);
+    assert!(archive.rows.iter().all(|row| row.has_attachments.is_none()));
+    writer
+        .execute_batch(
+            "CREATE TABLE message_attachment_status(
+            message_id INTEGER PRIMARY KEY REFERENCES messages(id) ON DELETE CASCADE,
+            present INTEGER NOT NULL CHECK(present IN (0,1)));
+         INSERT INTO message_attachment_status VALUES (1,1),(2,0);
+         PRAGMA ignore_check_constraints=ON;
+         INSERT INTO message_attachment_status VALUES (6,'invalid');
+         PRAGMA ignore_check_constraints=OFF;",
+        )
+        .unwrap();
+    let archive = db.scoped_messages("archive", "", 0, "subfolders").unwrap();
+    assert_eq!(
+        archive
+            .rows
+            .iter()
+            .map(|row| (row.id, row.has_attachments))
+            .collect::<Vec<_>>(),
+        vec![(6, None), (5, None), (2, Some(false)), (1, Some(true))],
+    );
     assert_eq!(db.messages("remote:2", "", 0).unwrap().rows.len(), 2);
     assert_eq!(db.messages("starred", "", 0).unwrap().rows[0].id, 2);
     assert_eq!(db.messages("drafts", "", 0).unwrap().rows[0].id, 4);
@@ -190,6 +212,10 @@ fn reads_bookmarked_folders_and_existing_wal_without_mutating_the_store() {
         all_day: true,
     };
     let id = calendar.save_local_event(None, None, fields()).unwrap();
+    let ics = db.export_calendar_ics().unwrap();
+    assert!(ics.contains("DTSTART:20260101T140000Z\r\n"));
+    assert!(ics.contains("DTEND;VALUE=DATE:20260104\r\n"));
+    assert!(ics.starts_with("BEGIN:VCALENDAR\r\n") && ics.ends_with("END:VCALENDAR\r\n"));
     let event = db
         .events(Some("2026-01-03"), Some("2026-02-01"))
         .unwrap()

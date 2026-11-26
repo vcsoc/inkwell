@@ -79,7 +79,15 @@ window.InkwellCalendar = (() => {
     mode.value = view;
     mode.onchange = () => { view = mode.value; void load(); };
     navigation.append(button('Today', () => move(0)), previous, next);
-    options.append(picker, mode, button('New event', newEvent, 'primary'));
+    const exportButton = button('Export calendar', async () => {
+      exportButton.disabled = true;
+      try {
+        const written = await invoke('export_calendar');
+        if (written) status.textContent = 'Calendar exported.';
+      } catch (error) { status.textContent = typeof error === 'string' ? error : 'Could not export the calendar.'; }
+      finally { exportButton.disabled = false; }
+    });
+    options.append(picker, mode, button('New event', newEvent, 'primary'), exportButton);
     bar.append(navigation, title, options);
     workspace.append(bar, status, surface, details);
     root.append(workspace);

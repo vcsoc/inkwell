@@ -309,6 +309,38 @@ async fn export_theme(
     .map_err(|_| "Could not open the save dialog.".to_owned())?
 }
 
+#[tauri::command]
+async fn export_calendar(window: tauri::WebviewWindow) -> Result<bool, String> {
+    use std::{fs::OpenOptions, io::Write};
+    use tauri_plugin_dialog::DialogExt;
+    let contents = read(Workspace::export_calendar_ics).await?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let Some(path) = window
+            .dialog()
+            .file()
+            .set_parent(&window)
+            .add_filter("iCalendar", &["ics"])
+            .set_file_name("inkwell-calendar.ics")
+            .blocking_save_file()
+        else {
+            return Ok(false);
+        };
+        let path = path
+            .into_path()
+            .map_err(|_| "Choose a local calendar file.")?;
+        let mut file = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(path)
+            .map_err(|_| "Could not create the calendar file. Choose a new filename.")?;
+        file.write_all(contents.as_bytes())
+            .map_err(|_| "Could not write the calendar file.")?;
+        Ok(true)
+    })
+    .await
+    .map_err(|_| "Could not open the calendar save dialog.".to_owned())?
+}
+
 fn main() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
@@ -332,7 +364,8 @@ fn main() {
             events,
             save_local_event,
             delete_local_event,
-            export_theme
+            export_theme,
+            export_calendar
         ])
         .run(tauri::generate_context!())
         .expect("could not launch inkwellr");

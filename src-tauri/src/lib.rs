@@ -160,6 +160,7 @@ pub struct MessageRow {
     pub date: String,
     pub unread: bool,
     pub starred: bool,
+    pub has_attachments: Option<bool>,
 }
 #[derive(Serialize)]
 pub struct MessagePage {
@@ -341,8 +342,20 @@ impl Workspace {
             "date DESC,id DESC"
         };
         bindings.extend([i64::from(PAGE_SIZE + 1).into(), i64::from(offset).into()]);
+        // A missing status table (or a missing row) means unknown, not absent.
+        let has_status_table = self.0.query_row(
+            "SELECT EXISTS(SELECT 1 FROM main.sqlite_schema WHERE type='table' AND name='message_attachment_status')",
+            [],
+            |row| row.get::<_, bool>(0),
+        )?;
+        let attachment_status = if has_status_table {
+            "(SELECT CASE WHEN typeof(s.present)='integer' AND s.present IN (0,1) THEN s.present END
+              FROM main.message_attachment_status AS s WHERE s.message_id=messages.id)"
+        } else {
+            "NULL"
+        };
         let sql = format!(
-            "{cte}SELECT id,sender,subject,date,unread,starred FROM messages WHERE {clause} ORDER BY {order} LIMIT ? OFFSET ?"
+            "{cte}SELECT id,sender,subject,date,unread,starred,{attachment_status} FROM messages WHERE {clause} ORDER BY {order} LIMIT ? OFFSET ?"
         );
         let mut statement = self.0.prepare(&sql)?;
         let read = |row: &Row<'_>| {
@@ -353,6 +366,7 @@ impl Workspace {
                 date: row.get(3)?,
                 unread: row.get(4)?,
                 starred: row.get(5)?,
+                has_attachments: row.get(6)?,
             })
         };
         let mut rows: Vec<MessageRow> = statement
