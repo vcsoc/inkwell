@@ -192,6 +192,41 @@ body[data-view='calendar'] #rows { display: flex; flex: 1; min-height: 0; }
 .calendar-details-header { display: flex; align-items: center; justify-content: space-between; gap: .75rem; }
 .calendar-workspace .record h3 { margin: .35rem 0; }
 .calendar-workspace .record p { margin: .35rem 0 .65rem; }
+.calendar-workspace .calendar-colored {
+  --calendar-event-line: var(--calendar-custom-color);
+  --calendar-event-bg: color-mix(in srgb, var(--calendar-custom-color) 23%, var(--card));
+}
+.calendar-workspace .calendar-chip.calendar-colored:not(:hover) { background: var(--calendar-event-bg); }
+.calendar-workspace .calendar-event-record.calendar-colored { border-inline-start: 3px solid var(--calendar-event-line); }
+.calendar-event-location, .calendar-event-notes { white-space: pre-wrap; overflow-wrap: anywhere; }
+.calendar-event-record a { color: var(--info); text-decoration: underline; }
+.calendar-record-actions { display: flex; flex-wrap: wrap; gap: .4rem; }
+.calendar-color-fields { border: 1px solid var(--border); border-radius: var(--radius); padding: .35rem .65rem; }
+#event-form .calendar-color-picker { display: flex; flex-direction: row; align-items: center; gap: .55rem; }
+#event-form .calendar-color-picker input { width: 2.8rem; height: 1.8rem; padding: .1rem; }
+.calendar-event-preview {
+  position: fixed;
+  z-index: 9;
+  pointer-events: none;
+  width: max-content;
+  max-width: min(20rem, calc(100vw - 12px));
+  padding: .55rem .7rem;
+  border: 1px solid var(--border);
+  border-inline-start: 3px solid var(--calendar-event-line);
+  border-radius: var(--radius);
+  background: var(--popover);
+  color: var(--popover-foreground);
+  box-shadow: 0 .35rem 1rem #0003;
+  overflow-wrap: anywhere;
+  font-size: .84rem;
+}
+.calendar-event-preview p { margin: .2rem 0 0; }
+.calendar-event-preview strong, .calendar-preview-excerpt {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+}
 
 .calendar-context {
   position: fixed;
@@ -199,6 +234,7 @@ body[data-view='calendar'] #rows { display: flex; flex: 1; min-height: 0; }
   display: grid;
   gap: .15rem;
   min-width: min(10rem, calc(100vw - 8px));
+  max-width: calc(100vw - 8px);
   max-height: calc(100vh - 8px);
   overflow: auto;
   padding: .3rem;

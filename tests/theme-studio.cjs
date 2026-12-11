@@ -6,7 +6,7 @@ const http = require('node:http');
 const path = require('node:path');
 
 (async () => {
-  const files = { '/': ['index.html', 'text/html'], '/style.css': ['style.css', 'text/css'], '/calendar-workspace.css': ['calendar-workspace.css', 'text/css'],
+  const files = { '/meeting.js': ['meeting.js', 'text/javascript'], '/': ['index.html', 'text/html'], '/style.css': ['style.css', 'text/css'], '/calendar-workspace.css': ['calendar-workspace.css', 'text/css'],
     '/waypoint.css': ['waypoint.css', 'text/css'], '/app.js': ['app.js', 'text/javascript'], '/mail-preview.js': ['mail-preview.js', 'text/javascript'],
     '/theme-files.js': ['theme-files.js', 'text/javascript'], '/theme.js': ['theme.js', 'text/javascript'], '/drafts.js': ['drafts.js', 'text/javascript'], '/calendar.js': ['calendar.js', 'text/javascript'] };
   const server = http.createServer(async (request, response) => {
@@ -27,8 +27,8 @@ const path = require('node:path');
       let contacts = [], events = [];
       window.__TAURI__ = { core: { invoke: async (name, args) => {
         if (name === 'save_draft') { window.draftFixture = args; return { id: 10, key: args.key, revision: (args.expected?.revision || 0) + 1 }; }
-        if (name === 'start_inbox_job') { window.fixtureSync = true; return { running: true, pages: 0, inserted: 0, errors: [] }; }
-        if (name === 'inbox_job_status') return window.fixtureSync ? { running: !window.fixtureSyncDone, pages: 20, inserted: 111, errors: [] } : null;
+        if (name === 'start_inbox_job') { window.fixtureSync = true; return { running: true, manual: true, pages: 0, inserted: 0, errors: [] }; }
+        if (name === 'inbox_job_status') return window.fixtureSync ? { running: !window.fixtureSyncDone, manual: true, pages: 20, inserted: 111, errors: [] } : null;
         if (name === 'recent_sent_addresses') return [['Sent Person <sent@example.test>', '', '']];
         if (name === 'draft_clipboard') return 'Clipboard fixture';
         if (name === 'translate_draft') return 'Texte de test';
@@ -64,6 +64,8 @@ const path = require('node:path');
     });
     await page.goto(`http://127.0.0.1:${server.address().port}/`);
     assert.equal(await page.title(), 'inkwell\u00ae');
+    assert.equal(await page.evaluate(() => getComputedStyle(document.documentElement).fontSize), '15px');
+    assert.deepEqual(await page.evaluate(() => window.InkwellMeeting.detect('https://meet.google.com/abc-defg-hij\nPasscode: fixture').map(x => [x.name, x.id, x.passcode])), [['Google Meet', 'abc-defg-hij', 'fixture']]);
     assert.equal(await page.locator('.wordmark').textContent(), 'inkwell\u00ae');
     const color = (name) => page.evaluate((n) => getComputedStyle(document.documentElement).getPropertyValue('--' + n).trim(), name);
     assert.equal(await color('background'), 'oklch(1 0 0)');
@@ -155,8 +157,8 @@ const path = require('node:path');
     await button('Inbox').click();
     assert.equal(await button('Inbox').getAttribute('aria-current'), 'true');
     await button('Expand sidebar').click();
-    await button('Sync Outlook Inbox').click();
-    await page.getByText('Syncing Outlook Inbox:', { exact: false }).waitFor();
+    await button('Sync Outlook folders').click();
+    await page.getByText('Syncing Outlook folders:', { exact: false }).waitFor();
     assert.equal(await page.locator('.masthead #sync-status').count(), 0);
     const sidebar = await page.locator('#workspace-sidebar').boundingBox();
     const notice = await page.locator('#sync-notice').boundingBox();
@@ -172,7 +174,7 @@ const path = require('node:path');
     await page.emulateMedia({ reducedMotion: 'no-preference' });
     await page.getByLabel('Unread', { exact: true }).check();
     await page.evaluate(() => { window.fixtureSyncDone = true; });
-    await page.getByText('Outlook Inbox sync complete: 20 pages scanned, 111 messages added.', { exact: true }).waitFor();
+    await page.getByText('Outlook folders sync pass complete: 20 pages scanned, 111 messages added.', { exact: true }).waitFor();
     const logo = page.locator('.wordmark');
     assert.equal(await logo.evaluate((el) => getComputedStyle(el, '::after').content), 'none');
     assert.equal(await page.locator('.wordmark-name').evaluate((el) => getComputedStyle(el).animationName), 'none');

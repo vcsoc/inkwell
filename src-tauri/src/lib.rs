@@ -16,9 +16,9 @@ pub mod vault;
 pub const SCHEMA: i64 = 22;
 pub const PAGE_SIZE: u32 = 50;
 
-const REMOTE_DESTINATION: &str =
-    "CASE WHEN local_folder_override=1 THEN local_destination_id ELSE remote_folder_id END";
-const REMOTE_VIEW_ROWS: &str = "folder IN ('inbox','remote')";
+const REMOTE_DESTINATION: &str = "CASE WHEN local_folder_override=1 AND folder NOT LIKE 'local-%' THEN local_destination_id ELSE remote_folder_id END";
+const REMOTE_VIEW_ROWS: &str =
+    "(folder IN ('inbox','remote') OR (folder LIKE 'local-%' AND remote_folder_id IS NOT NULL))";
 const FOLDER_LIST: &str = "
     SELECT 'inbox' AS key, 'Inbox' AS label, NULL AS account, 'inbox' AS well_known,
            NULL AS remote_id, 0 AS position, NULL AS parent
@@ -198,6 +198,8 @@ pub struct MessageRow {
     pub starred: bool,
     pub has_attachments: Option<bool>,
     pub local: bool,
+    pub outlook_account: Option<String>,
+    pub in_trash: bool,
 }
 #[derive(Serialize)]
 pub struct MessagePage {
@@ -427,8 +429,13 @@ impl Workspace {
         } else {
             "0"
         };
+        let outlook = if local_metadata {
+            "CASE WHEN remote_key LIKE account_id||':graph:%' THEN (SELECT email FROM accounts WHERE id=messages.account_id) END"
+        } else {
+            "NULL"
+        };
         let sql = format!(
-            "{cte}SELECT id,sender,subject,date,unread,starred,{attachment_status},({local}) FROM messages WHERE {clause} ORDER BY {order} LIMIT ? OFFSET ?"
+            "{cte}SELECT id,sender,subject,date,unread,starred,{attachment_status},({local}),{outlook},(folder='trash' OR EXISTS(SELECT 1 FROM remote_folders WHERE id=messages.remote_folder_id AND well_known='deleteditems')) FROM messages WHERE {clause} ORDER BY {order} LIMIT ? OFFSET ?"
         );
         let mut statement = self.0.prepare(&sql)?;
         let read = |row: &Row<'_>| {
@@ -441,6 +448,8 @@ impl Workspace {
                 starred: row.get(5)?,
                 has_attachments: row.get(6)?,
                 local: row.get(7)?,
+                outlook_account: row.get(8)?,
+                in_trash: row.get(9)?,
             })
         };
         let mut rows: Vec<MessageRow> = statement

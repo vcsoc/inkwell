@@ -1,4 +1,4 @@
-pub use crate::calendar_recurrence::{Frequency, Recurrence};
+pub use crate::calendar_recurrence::{Frequency, Recurrence, Weekday};
 use crate::{StoreError, Workspace};
 use chrono::{DateTime, Datelike, NaiveDate, Utc};
 use rusqlite::{Row, TransactionBehavior, params, types::Type};
@@ -11,6 +11,7 @@ pub struct Event {
     #[serde(flatten)]
     pub fields: EventFields,
     pub editable: bool,
+    pub color: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub series_start: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -34,8 +35,11 @@ pub struct EventFields {
 fn utc_zone() -> String {
     "UTC".into()
 }
-const LOCAL: &str = "provider_account_id IS NULL AND provider_event_id IS NULL AND provider_calendar_id IS NULL AND NOT EXISTS (SELECT 1 FROM settings WHERE key='provider_sync_account')";
-const CONFLICT: &str = "This event changed or belongs to a connected calendar. Refresh, or manage connected events in the legacy app.";
+const LOCAL: &str =
+    "provider_account_id IS NULL AND provider_event_id IS NULL AND provider_calendar_id IS NULL";
+const CONFLICT: &str =
+    "This event changed or belongs to a connected calendar. Refresh before editing it.";
+const COLOR_SCHEMA: &str = "CREATE TABLE IF NOT EXISTS preview_event_colors (event_id INTEGER PRIMARY KEY, color TEXT NOT NULL)";
 const FIELDS: &str = "title,start,end,location,notes,all_day,timezone,recurrence";
 const PERSONAL_SCHEMA: &str = "CREATE TABLE IF NOT EXISTS preview_personal_events (
     id INTEGER PRIMARY KEY AUTOINCREMENT, title TEXT NOT NULL, start TEXT NOT NULL, end TEXT NOT NULL,
@@ -61,6 +65,7 @@ fn event_row(row: &Row<'_>) -> rusqlite::Result<Event> {
             recurrence: recurrence.unwrap_or_default(),
         },
         editable,
+        color: String::new(),
         series_start: None,
         series_end: None,
     })
@@ -82,6 +87,20 @@ impl Workspace {
         }
         sql.push_str(" ORDER BY start,id");
         let mut records = self.collect(&sql, params![start, end], event_row)?;
+        let has_color: bool = self.0.query_row("SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name='preview_event_colors')", [], |r| r.get(0))?;
+        if has_color {
+            let colors = self
+                .collect("SELECT event_id,color FROM preview_event_colors", [], |r| {
+                    Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?))
+                })?
+                .into_iter()
+                .collect::<std::collections::HashMap<_, _>>();
+            for event in &mut records {
+                if let Some(color) = colors.get(&event.id) {
+                    event.color.clone_from(color);
+                }
+            }
+        }
         if start.is_none() && end.is_none() {
             return Ok(records);
         }
@@ -109,6 +128,7 @@ impl Workspace {
                     id: event.id,
                     fields,
                     editable: event.editable,
+                    color: event.color.clone(),
                     series_start: Some(event.fields.start.clone()),
                     series_end: Some(event.fields.end.clone()),
                 });
@@ -143,6 +163,30 @@ impl Workspace {
 
     pub fn open_for_calendar(path: &std::path::Path) -> Result<Self, StoreError> {
         Self::connect(path, true)
+    }
+    pub fn set_event_color(&mut self, id: i64, color: &str) -> Result<(), StoreError> {
+        let tx = self
+            .0
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let (table, stored_id) = if id < 0 {
+            (
+                "preview_personal_events",
+                id.checked_neg().ok_or(StoreError::Invalid(CONFLICT))?,
+            )
+        } else {
+            ("events", id)
+        };
+        let exists: bool = tx.query_row(
+            &format!("SELECT EXISTS(SELECT 1 FROM {table} WHERE id=?)"),
+            [stored_id],
+            |r| r.get(0),
+        )?;
+        if !exists {
+            return Err(StoreError::Invalid(CONFLICT));
+        }
+        set_color(&tx, id, color)?;
+        tx.commit()?;
+        Ok(())
     }
     pub fn save_local_event(
         &mut self,
@@ -209,6 +253,12 @@ impl Workspace {
         };
         let id = if let Some(id) = id {
             let stored_id = check_prior(&tx, id, prior.as_ref())?;
+            // This row was verified unlinked. The legacy auto-adoption trigger must not turn this edit into an Outlook create.
+            let inserted_guard = if own_table {
+                0
+            } else {
+                tx.execute("INSERT OR IGNORE INTO settings(key,value) VALUES('provider_calendar_pull','preview-local-edit')", [])?
+            };
             let sql = format!(
                 "UPDATE {table} SET title=?,start=?,end=?,location=?,notes=?,all_day=?,timezone=?,recurrence=? WHERE id=?"
             );
@@ -226,6 +276,12 @@ impl Workspace {
                     stored_id
                 ],
             )?;
+            if inserted_guard != 0 {
+                tx.execute(
+                    "DELETE FROM settings WHERE key='provider_calendar_pull'",
+                    [],
+                )?;
+            }
             id
         } else {
             let guard = if own_table {
@@ -273,9 +329,30 @@ impl Workspace {
             tx.execute("DELETE FROM events WHERE id=?", [stored_id])?;
             tx.execute("DELETE FROM settings WHERE (key LIKE 'calendar-import:%' OR key LIKE 'calendar-reminder:%') AND CASE WHEN json_valid(value) THEN json_extract(value,'$.event_id') END=?", [id])?;
         }
+        let has_colors: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name='preview_event_colors')", [], |r| r.get(0))?;
+        if has_colors {
+            tx.execute("DELETE FROM preview_event_colors WHERE event_id=?", [id])?;
+        }
         tx.commit()?;
         Ok(())
     }
+}
+
+fn set_color(tx: &rusqlite::Transaction<'_>, id: i64, color: &str) -> Result<(), StoreError> {
+    if !color.is_empty()
+        && !(color.len() == 7
+            && color.starts_with('#')
+            && color[1..].bytes().all(|b| b.is_ascii_hexdigit()))
+    {
+        return Err(StoreError::Invalid("Choose a valid calendar color."));
+    }
+    tx.execute_batch(COLOR_SCHEMA)?;
+    if color.is_empty() {
+        tx.execute("DELETE FROM preview_event_colors WHERE event_id=?", [id])?;
+    } else {
+        tx.execute("INSERT INTO preview_event_colors(event_id,color) VALUES(?,?) ON CONFLICT(event_id) DO UPDATE SET color=excluded.color", (id,color))?;
+    }
+    Ok(())
 }
 
 fn check_prior(

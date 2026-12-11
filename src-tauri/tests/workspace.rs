@@ -109,10 +109,10 @@ fn folder_roles_and_cached_unread_match_exact_folder_placement() {
         ("starred", 3, None),
         ("sent", 2, Some("sent")),
         ("drafts", 1, Some("drafts")),
-        ("archive", 3, Some("archive")),
+        ("archive", 4, Some("archive")),
         ("trash", 1, Some("trash")),
         ("remote:10", 1, Some("inbox")),
-        ("remote:11", 2, Some("archive")),
+        ("remote:11", 3, Some("archive")),
         ("remote:12", 1, None),
         ("remote:13", 1, Some("sent")),
         ("remote:14", 0, Some("drafts")),
@@ -163,11 +163,11 @@ fn folder_roles_and_cached_unread_match_exact_folder_placement() {
             .find(|f| f.key == "remote:11")
             .unwrap()
             .unread,
-        1
+        2
     );
     assert_eq!(
         folders.iter().find(|f| f.key == "archive").unwrap().unread,
-        2
+        3
     );
 }
 
@@ -381,8 +381,14 @@ fn reads_bookmarked_folders_and_existing_wal_without_mutating_the_store() {
         )
         .unwrap();
     assert!(calendar.save_local_event(None, None, fields()).is_err());
-    assert!(calendar.delete_local_event(id, event.fields).is_err());
-    assert!(!db.events(None, None).unwrap()[1].editable);
+    assert!(db.events(None, None).unwrap()[1].editable);
+    let mut renamed = event.fields.clone();
+    renamed.title = "Edited unlinked event".into();
+    calendar
+        .save_local_event(Some(id), Some(event.fields), renamed)
+        .unwrap();
+    calendar.set_event_color(id, "#4499aa").unwrap();
+    assert_eq!(db.events(None, None).unwrap()[1].color, "#4499aa");
     let mut personal = fields();
     personal.title = "Personal recurrence".into();
     personal.recurrence.frequency = inkwell_tauri::calendar::Frequency::Weekly;

@@ -230,7 +230,7 @@ function select(view, folder, options = {}) {
   $('search-scope').value = options.scope || 'workspace';
   markFolder(Boolean(folder));
   const target = view === 'mail' && remoteFolderId(state.folder);
-  syncButton.title = target ? 'Sync this Outlook folder' : 'Sync Outlook Inbox';
+  syncButton.title = target ? 'Sync this Outlook folder' : 'Sync Outlook folders';
   syncButton.setAttribute('aria-label', syncButton.title);
   for (const button of $('sections').querySelectorAll('button')) {
     button.setAttribute('aria-pressed', String(button.dataset.view === view));
@@ -352,14 +352,7 @@ async function load() {
     $('rows').replaceChildren(...groups, ...rows);
     $('status').textContent = rows.length || groups.length ? '' : 'Nothing to show here.';
     if (!rows.length && view === 'mail' && !search && !filters.unread && !filters.starred && !filters.from && !filters.to && remoteFolderId(folder)) {
-      $('rows').append(action('Sync this Outlook folder', () => startInboxSync(remoteFolderId(folder))));
-      $('status').textContent = 'No messages are filed in this Outlook folder in the cache.';
-      void invoke('cached_folder_placements', { id: remoteFolderId(folder) }).then((placements) => {
-        if (ticket !== state.list || !Array.isArray(placements)) return;
-        for (const [key, label, count] of placements) {
-          $('rows').append(action(`View ${count} cached in ${key.startsWith('local-') ? 'Local folders / ' : ''}${label}`, () => select('mail', key)));
-        }
-      }).catch(() => {});
+      $('status').textContent = 'No messages are cached in this Outlook folder yet.';
     }
     if (isMail && result.more && result.rows.length) {
       nextPage = { ticket, offset: result.rows.length, args: { folder, search, scope: view === 'search' ? 'all' : scope, filters } };
@@ -407,6 +400,8 @@ async function openMessage(id, row) {
       window.InkwellMailPreview.mount(message, body, controls,
         (allow) => invoke('set_remote_images', { id, html: message.html_body, allow }),
         () => ticket === state.reader, paintReaderIcon);
+      const meetingInfo = element('div');
+      if (window.InkwellMeeting?.renderEmail(meetingInfo, message)) body.before(meetingInfo);
     }
     if (draftFolder) {
       const draft = await invoke('plain_draft', { id });
@@ -424,6 +419,7 @@ const mailMenus = window.InkwellMailMenus?.create({
 });
 const mailTabs = new Map();
 let lastMove;
+const pendingOutlook = new Set();
 function openMailTab(key, label, activate) {
   mailTabs.set(key, { label, activate });
   const nav = $('mail-tabs');
@@ -487,9 +483,30 @@ async function printMail(id) {
   try { window.print(); } finally { print.remove(); }
 }
 function messageActions(data, row) {
+  const connected = Boolean(data.outlook_account);
   const update = (action, fields = {}) => () => localMail({ action, ids: [data.id], ...fields });
+  const outlook = (action, fields = {}) => async () => {
+    const itemKey = `${data.id}`;
+    if (pendingOutlook.has(itemKey)) return;
+    pendingOutlook.add(itemKey);
+    $('status').textContent = 'Synchronizing change with Outlook...';
+    try {
+      const report = await invoke('apply_outlook_mail', { action: { action, ids: [data.id], ...fields } });
+      const result = report.items?.[0];
+      if (result?.status !== 'synchronized') throw new Error(result?.message || 'Outlook did not confirm this change. Refresh before retrying.');
+      clearReader();
+      await refresh();
+      $('status').textContent = 'Change synchronized with Outlook.';
+    } catch (error) {
+      $('status').textContent = typeof error === 'string' ? error : error.message;
+      throw error;
+    } finally { pendingOutlook.delete(itemKey); }
+  };
+  const destinations = connected ? state.folders.filter((folder) => remoteFolderId(folder.key) && folder.account === data.outlook_account)
+    : state.folders.filter((folder) => folder.key.startsWith('local-') || ['inbox', 'archive', 'trash'].includes(folder.key));
   const move = (folder) => async () => {
-    await update('move', { folder: folder.key })();
+    if (connected) await outlook('move', { folder_id: remoteFolderId(folder.key) })();
+    else await update('move', { folder: folder.key })();
     lastMove = folder;
   };
   const menuItem = (label, run) => ({ label, run });
@@ -500,13 +517,18 @@ function messageActions(data, row) {
     replyAll: 'Full recipient headers are not available in this preview.',
     forward: () => composeFromMessage(data.id, 'forward'),
     editAsNew: () => composeFromMessage(data.id, 'new'),
-    markRead: data.local ? update('set_read', { read: true }) : null,
-    markUnread: data.local ? update('set_read', { read: false }) : null,
-    star: data.local ? update('set_starred', { starred: !data.starred }) : null,
-    archive: data.local ? update('move', { folder: 'archive' }) : null,
-    delete: data.local ? update('move', { folder: 'trash' }) : null,
-    move: data.local ? state.folders.filter((folder) => folder.key.startsWith('local-') || ['inbox', 'archive', 'trash'].includes(folder.key)).map((folder) => menuItem(folder.label, move(folder))) : null,
-    moveAgain: data.local && lastMove ? { label: lastMove.label, run: move(lastMove) } : null,
+    markRead: connected ? outlook('set_read', { read: true }) : data.local ? update('set_read', { read: true }) : null,
+    markUnread: connected ? outlook('set_read', { read: false }) : data.local ? update('set_read', { read: false }) : null,
+    star: connected ? outlook('set_starred', { starred: !data.starred }) : data.local ? update('set_starred', { starred: !data.starred }) : null,
+    archive: connected ? outlook('archive') : data.local ? update('move', { folder: 'archive' }) : null,
+    junk: connected ? outlook('junk') : null,
+    delete: connected ? (data.in_trash ? async () => {
+      if (window.confirm('Permanently delete this email from Outlook? This cannot be undone.')) await outlook('permanently_delete', { confirmed: true })();
+    } : outlook('trash')) : data.local && !data.in_trash ? update('move', { folder: 'trash' }) : null,
+    move: (connected || data.local) ? destinations.map((folder) => menuItem(folder.label, move(folder))) : null,
+    copy: connected ? destinations.map((folder) => menuItem(folder.label, outlook('copy', { folder_id: remoteFolderId(folder.key) }))) : null,
+    moveAgain: lastMove && (connected || data.local) && destinations.some((folder) => folder.key === lastMove.key)
+      ? { label: lastMove.label, run: move(lastMove) } : null,
     organize: [menuItem('Create event from email', async () => {
       const message = await invoke('message', { id: data.id });
       window.InkwellCalendar.openFromMail({ title: message.subject, notes: message.body });
@@ -693,7 +715,11 @@ const syncButton = $('sync-inbox');
 const wordmark = $('wordmark-sync');
 const syncStatus = $('sync-status');
 const syncNotice = $('sync-notice');
-let syncTimer, syncRequest = 0, noticeDismissed = false;
+let syncTimer, syncRequest = 0, noticeDismissed = false, renderedSyncTotal = 0;
+syncButton.title = 'Sync Outlook folders';
+syncButton.setAttribute('aria-label', syncButton.title);
+wordmark.setAttribute('aria-label', 'Inkwell: Sync Outlook folders');
+wordmark.title = 'Double-click to sync Outlook folders (Enter or Space with keyboard)';
 $('dismiss-sync').onclick = () => { noticeDismissed = true; syncNotice.hidden = true; };
 const sidebarToggle = $('toggle-sidebar');
 function setSidebar(collapsed) {
@@ -761,28 +787,36 @@ function setSyncBusy(busy) {
   document.documentElement.dataset.syncing = String(busy);
 }
 function showInboxJob(job) {
+  setSyncBusy(Boolean(job?.running));
   if (!job) return;
-  setSyncBusy(job.running);
-  syncNotice.hidden = noticeDismissed;
+  syncNotice.hidden = noticeDismissed || !(job.manual || job.errors.length);
   const counts = `${job.pages} pages scanned, ${job.inserted} messages added`;
   const folder = job.folder_id ? state.folders.find((f) => f.key === `remote:${job.folder_id}`)?.label || 'selected folder' : null;
-  const label = folder ? `Outlook folder (${folder})` : 'Outlook Inbox';
+  const label = folder ? `Outlook folder (${folder})` : 'Outlook folders';
   syncStatus.textContent = job.running ? `Syncing ${label}: ${counts}` : job.errors.length
-    ? `${folder ? label : 'Inbox'} sync incomplete: ${counts}. ${job.errors.join(' ')}` : `${label} sync complete: ${counts}.`;
-  clearTimeout(syncTimer);
-  if (job.running) syncTimer = setTimeout(pollInboxJob, 1000);
-  else if (job.inserted && state.view === 'mail') void refresh();
+    ? `${label} sync incomplete: ${counts}. ${job.errors.join(' ')}` : job.more_available
+      ? `${label}: ${counts}. Background sync will continue.` : `${label} sync pass complete: ${counts}.`;
+  // Do not interrupt reading or reset a scrolled list during automatic updates.
+  if (job.total_inserted > renderedSyncTotal && state.view === 'mail' &&
+      !document.body.classList.contains('message-open') && $('index').scrollTop === 0) {
+    renderedSyncTotal = job.total_inserted;
+    void refresh();
+  }
 }
 async function pollInboxJob() {
   const ticket = ++syncRequest;
+  let delay = 2500;
   try {
     const job = await invoke('inbox_job_status');
-    if (ticket === syncRequest) showInboxJob(job);
+    if (ticket !== syncRequest) return;
+    showInboxJob(job);
+    if (job?.running) delay = 1000;
   } catch (error) {
     if (ticket !== syncRequest) return;
     syncNotice.hidden = noticeDismissed;
     syncStatus.textContent = 'Outlook sync status unavailable; retrying.';
-    syncTimer = setTimeout(pollInboxJob, 2500);
+  } finally {
+    if (ticket === syncRequest) syncTimer = setTimeout(pollInboxJob, delay);
   }
 }
 function remoteFolderId(key) {
@@ -796,6 +830,7 @@ async function startInboxSync(folderId = null) {
   noticeDismissed = false;
   try { showInboxJob(await invoke('start_inbox_job', { folderId })); }
   catch (error) { setSyncBusy(false); syncNotice.hidden = false; syncStatus.textContent = errorMessage(error); }
+  finally { syncTimer = setTimeout(pollInboxJob, 1000); }
 }
 syncButton.onclick = () => startInboxSync(state.view === 'mail' ? remoteFolderId(state.folder) : null);
 wordmark.ondblclick = () => startInboxSync();

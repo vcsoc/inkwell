@@ -10,6 +10,7 @@
     <script src="theme-files.js"></script>
     <script src="theme.js"></script>
     <script src="drafts.js" defer></script>
+    <script src="meeting.js" defer></script>
     <script src="calendar.js" defer></script>
     <script src="mail-preview.js" defer></script>
     <link rel="stylesheet" href="mail-menus.css">
@@ -94,6 +95,10 @@
         </div>
         <label>Location<input name="location" maxlength="500"></label>
         <label>Notes<textarea name="notes" rows="4" maxlength="10000"></textarea></label>
+        <fieldset class="calendar-color-fields"><legend>Event color</legend>
+          <label class="inline-check"><input type="checkbox" name="default_color" checked> Use calendar default</label>
+          <label class="calendar-color-picker">Custom color<input name="color" type="color" value="#4285f4" disabled></label>
+        </fieldset>
         <p id="event-status" role="status"></p>
         <div class="theme-actions"><button type="submit" class="primary">Save event</button><button type="button" id="cancel-event">Cancel</button><button type="button" id="delete-event" hidden>Delete event</button></div>
       </form>

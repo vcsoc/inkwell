@@ -1,7 +1,7 @@
 :root {
   color-scheme: light;
   font-family: var(--body-font, Inter, system-ui, sans-serif);
-  font-size: var(--font-size, 14px);
+  font-size: var(--font-size, 15px);
   background: var(--background);
   color: var(--foreground);
   --gap: calc(16px * var(--space, 1));
@@ -153,6 +153,17 @@ body[data-sidebar='collapsed'] #sidebar-splitter { display: none; }
 #unread-folders .section-heading .section-label, .folder-tree-empty { color: var(--tree-text); }
 .folder-tree-empty { margin: 0; padding: 4px 7px; font-size: .9em; }
 #reader h2 { font-size: 24px; }
+.meeting-details { margin-block: var(--gap); padding: 10px 12px; border: 1px solid var(--border); border-radius: var(--radius); background: var(--muted); color: var(--foreground); }
+.meeting-details h4 { margin: 0 0 6px; }
+.meeting-details h4:not(:first-child) { margin-block-start: 10px; }
+.meeting-detail-row { display: flex; align-items: center; flex-wrap: wrap; gap: 3px 8px; min-height: 28px; }
+.meeting-detail-row strong { font-size: .85em; }
+.meeting-copy { display: inline-grid; place-items: center; height: 26px; min-height: 26px; width: 28px; padding: 0; opacity: 0; }
+.meeting-detail-row:is(:hover, :focus-within) .meeting-copy { opacity: 1; }
+.meeting-copy svg { height: 15px; width: 15px; stroke: currentColor; stroke-width: 1.5; fill: none; }
+.meeting-copy-feedback { color: var(--muted-foreground); font-size: .8em; }
+@media (hover: none) { .meeting-copy { opacity: 1; } }
+.meeting-details a, .calendar-details a { color: var(--link, var(--primary)); text-decoration: underline; overflow-wrap: anywhere; }
 .message-body { white-space: pre-wrap; line-height: 1.6; margin-top: var(--gap); }
 .message-formatted { white-space: normal; }
 .message-formatted :is(pre, code) { white-space: pre-wrap; overflow-wrap: anywhere; }

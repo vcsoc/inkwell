@@ -12,7 +12,7 @@ const { chromium } = require('playwright');
     const errors = [];
     page.on('pageerror', (error) => errors.push(error.message));
     const read = (file) => fs.readFile(path.resolve(__dirname, '../ui', file), 'utf8');
-    const files = new Set(['index.html', 'app.js', 'calendar.js', 'drafts.js', 'mail-preview.js', 'theme-files.js', 'theme.js', 'style.css', 'calendar-workspace.css', 'waypoint.css']);
+    const files = new Set(['index.html', 'app.js', 'calendar.js', 'drafts.js', 'mail-preview.js', 'meeting.js', 'theme-files.js', 'theme.js', 'style.css', 'calendar-workspace.css', 'waypoint.css']);
     const contentTypes = { '.html': 'text/html', '.css': 'text/css', '.js': 'text/javascript' };
     const csp = require('../src-tauri/tauri.conf.json').app.security.csp;
     await page.route('http://calendar.test/**', async (route) => {
@@ -132,7 +132,7 @@ const { chromium } = require('playwright');
     assert.equal(await date('18').evaluate((el) => el === document.activeElement), true);
 
     await chip('Overlap').click({ button: 'right' });
-    assert.deepEqual(await menu.getByRole('menuitem').allTextContents(), ['View event', 'Go to day']);
+    assert.deepEqual(await menu.getByRole('menuitem').allTextContents(), ['View event', 'Copy event', 'Duplicate as personal event', 'Go to day']);
     await item('View event').click();
     await page.locator('.calendar-details[open]').getByRole('heading', { name: 'Overlap' }).waitFor();
     await page.locator('.calendar-details').getByRole('button', { name: 'Close' }).click();
@@ -160,7 +160,7 @@ const { chromium } = require('playwright');
     const weekly = chip('Weekly lesson');
     assert.equal(await weekly.count(), 2);
     await weekly.last().click({ button: 'right' });
-    assert.deepEqual(await menu.getByRole('menuitem').allTextContents(), ['View event', 'Edit series', 'Delete series', 'Go to day']);
+    assert.deepEqual(await menu.getByRole('menuitem').allTextContents(), ['View event', 'Edit series', 'Copy event', 'Duplicate as personal event', 'Delete series', 'Go to day']);
     await item('View event').click();
     const details = page.locator('.calendar-details[open]');
     await details.getByText('Personal calendar', { exact: true }).waitFor();

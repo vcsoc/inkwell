@@ -1,13 +1,13 @@
 [package]
 name = "inkwell-tauri"
-version = "0.2.0-alpha.17"
+version = "0.2.0-alpha.18"
 edition = "2024"
 license = "GPL-3.0-only"
 build = "build.rs"
 
 [features]
 default = ["desktop"]
-desktop = ["dep:tauri", "dep:tauri-build", "dep:tauri-plugin-dialog", "dep:arboard", "dep:sha2", "dep:tempfile", "dep:reqwest"]
+desktop = ["dep:tauri", "dep:tauri-build", "dep:tauri-plugin-dialog", "dep:arboard", "dep:sha2", "dep:tempfile", "dep:reqwest", "dep:open"]
 
 [dependencies]
 arboard = { version = "3.7", optional = true, default-features = false, features = ["wayland-data-control"] }
@@ -25,6 +25,7 @@ sha2 = { version = "0.10", optional = true }
 tempfile = { version = "3", optional = true }
 tauri = { version = "2.12", optional = true }
 tauri-plugin-dialog = { version = "2.8.3", optional = true }
+open = { version = "5", optional = true }
 
 [build-dependencies]
 tauri-build = { version = "2.7", optional = true }

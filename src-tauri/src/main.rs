@@ -121,17 +121,24 @@ async fn save_draft(
 }
 mod local_translation;
 mod mail_sync;
+mod outlook_calendar_write;
+mod outlook_mail_write;
 
 #[derive(Clone, Default, serde::Serialize)]
 struct InboxJob {
     running: bool,
     pages: usize,
     inserted: usize,
+    total_inserted: usize,
     accounts: usize,
     errors: Vec<String>,
     folder_id: Option<i64>,
+    manual: bool,
+    more_available: bool,
 }
 static INBOX_JOB: std::sync::Mutex<Option<InboxJob>> = std::sync::Mutex::new(None);
+static SYNC_TRIGGER: std::sync::OnceLock<std::sync::mpsc::SyncSender<Option<i64>>> =
+    std::sync::OnceLock::new();
 
 #[tauri::command]
 fn inbox_job_status() -> Option<InboxJob> {
@@ -143,79 +150,108 @@ fn start_inbox_job(folder_id: Option<i64>) -> Result<InboxJob, String> {
     if folder_id.is_some_and(|id| id <= 0) {
         return Err("Choose a connected Outlook folder.".into());
     }
-    let path = workspace_database().ok_or_else(|| StoreError::Missing.to_string())?;
+    let trigger = SYNC_TRIGGER.get().ok_or("Outlook sync is unavailable.")?;
     let mut slot = INBOX_JOB
         .lock()
-        .map_err(|_| "Inbox import is unavailable.")?;
+        .map_err(|_| "Outlook sync is unavailable.")?;
     if let Some(job) = slot.as_ref().filter(|job| job.running) {
-        return if job.folder_id == folder_id {
-            Ok(job.clone())
-        } else {
-            Err("Another Outlook sync is already running.".into())
-        };
+        return Ok(job.clone());
     }
+    trigger
+        .try_send(folder_id)
+        .map_err(|_| "Outlook sync is unavailable.")?;
     let job = InboxJob {
         running: true,
+        total_inserted: slot.as_ref().map_or(0, |job| job.total_inserted),
         folder_id,
+        manual: true,
         ..InboxJob::default()
     };
     *slot = Some(job.clone());
-    drop(slot);
-    tauri::async_runtime::spawn(async move {
-        let result = tauri::async_runtime::spawn_blocking(move || -> Result<(), String> {
-            let accounts = if let Some(id) = folder_id {
-                vec![mail_sync::outlook_folder(&path, id).map_err(|e| e.to_string())?]
-            } else {
-                mail_sync::outlook_accounts(&path).map_err(|e| e.to_string())?
-            };
-            if accounts.is_empty() {
-                return Err("No connected Outlook accounts were found.".into());
-            }
-            if let Ok(mut slot) = INBOX_JOB.lock() {
-                if let Some(job) = slot.as_mut() {
-                    job.accounts = accounts.len();
-                }
-            }
-            // SQLite has one writer; keep one import lane and leave independent UI reads to the blocking pool.
-            for id in accounts {
-                let mut previous = mail_sync::SyncReport::default();
-                let progress = |page: mail_sync::SyncReport| {
-                    if let Ok(mut slot) = INBOX_JOB.lock() {
-                        if let Some(job) = slot.as_mut() {
-                            job.pages += page.pages - previous.pages;
-                            job.inserted += page.inserted - previous.inserted;
-                        }
-                    }
-                    previous = page;
+    Ok(job)
+}
+
+fn launch_outlook_sync() -> std::io::Result<()> {
+    let (trigger, requests) = std::sync::mpsc::sync_channel(1);
+    std::thread::Builder::new()
+        .name("outlook-sync".into())
+        .spawn(move || {
+            use std::sync::mpsc::RecvTimeoutError;
+            let mut service = mail_sync::SyncService::default();
+            let mut wait = std::time::Duration::ZERO;
+            loop {
+                // Check the channel while holding the same lock used when enqueuing manual
+                // work so an automatic pass never overwrites an already queued request.
+                let request = match requests.recv_timeout(wait) {
+                    Ok(folder) => Some(folder),
+                    Err(RecvTimeoutError::Timeout) => None,
+                    Err(RecvTimeoutError::Disconnected) => break,
                 };
-                let result = if let Some(folder) = folder_id {
-                    mail_sync::sync_folder(&path, folder, progress)
-                } else {
-                    mail_sync::sync_inbox(&path, id, progress)
+                let Ok(mut slot) = INBOX_JOB.lock() else {
+                    break;
                 };
-                if let Err(error) = result {
-                    if let Ok(mut slot) = INBOX_JOB.lock() {
-                        if let Some(job) = slot.as_mut() {
-                            job.errors.push(error.to_string());
-                        }
+                let request = request.or_else(|| requests.try_recv().ok());
+                let total_inserted = slot.as_ref().map_or(0, |job| job.total_inserted);
+                *slot = Some(InboxJob {
+                    running: true,
+                    total_inserted,
+                    folder_id: request.flatten(),
+                    manual: request.is_some(),
+                    ..InboxJob::default()
+                });
+                drop(slot);
+
+                let path = workspace_database();
+                let result = match path.as_deref() {
+                    Some(path) if path.exists() => service
+                        .run(path, request, |result| {
+                            if let Ok(mut slot) = INBOX_JOB.lock() {
+                                if let Some(job) = slot.as_mut() {
+                                    match result {
+                                        Ok(page) => {
+                                            job.pages += page.pages;
+                                            job.inserted += page.inserted;
+                                            job.total_inserted += page.inserted;
+                                        }
+                                        Err(error) => {
+                                            let error = error.to_string();
+                                            if !job.errors.contains(&error) {
+                                                job.errors.push(error);
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        })
+                        .map(Some)
+                        .map_err(|error| error.to_string()),
+                    _ if request.is_some() => Err(StoreError::Missing.to_string()),
+                    _ => Ok(None),
+                };
+                let Ok(mut slot) = INBOX_JOB.lock() else {
+                    break;
+                };
+                let Some(job) = slot.as_mut() else {
+                    break;
+                };
+                wait = match result {
+                    Ok(Some(pass)) => {
+                        job.accounts = pass.accounts;
+                        job.more_available = pass.more_available;
+                        pass.retry_after
                     }
-                }
-            }
-            Ok(())
-        })
-        .await;
-        if let Ok(mut slot) = INBOX_JOB.lock() {
-            if let Some(job) = slot.as_mut() {
-                if let Err(error) = result
-                    .unwrap_or_else(|_| Err("The Inbox import worker stopped unexpectedly.".into()))
-                {
-                    job.errors.push(error);
-                }
+                    Ok(None) => mail_sync::SyncService::IDLE,
+                    Err(error) => {
+                        job.errors.push(error);
+                        mail_sync::SyncService::IDLE
+                    }
+                };
                 job.running = false;
             }
-        }
-    });
-    Ok(job)
+        })?;
+    SYNC_TRIGGER
+        .set(trigger)
+        .map_err(|_| std::io::Error::other("Outlook sync is already initialized"))
 }
 
 #[tauri::command]
@@ -224,6 +260,23 @@ async fn translate_draft(text: String, language: String) -> Result<String, Strin
         .await
         .map_err(|_| "Could not start local translation.".to_owned())?
         .map_err(str::to_owned)
+}
+#[tauri::command]
+async fn open_external_link(url: String) -> Result<(), String> {
+    let url = reqwest::Url::parse(&url).map_err(|_| "Invalid link.")?;
+    if !matches!(url.scheme(), "http" | "https")
+        || url.host_str().is_none()
+        || !url.username().is_empty()
+        || url.password().is_some()
+        || url.as_str().len() > 8192
+    {
+        return Err("Only ordinary web links can be opened.".into());
+    }
+    tauri::async_runtime::spawn_blocking(move || {
+        open::that_detached(url.as_str()).map_err(|_| "Could not open the browser.".to_owned())
+    })
+    .await
+    .map_err(|_| "Could not start the browser.".to_owned())?
 }
 #[tauri::command]
 async fn draft_clipboard(text: Option<String>) -> Result<String, String> {
@@ -268,9 +321,72 @@ async fn delete_plain_draft(expected: DraftVersion) -> Result<(), String> {
     .map_err(|_| "Could not delete the draft.".to_owned())?
     .map_err(|e| e.to_string())
 }
+#[derive(serde::Serialize)]
+struct CalendarEntry {
+    #[serde(flatten)]
+    event: Event,
+    outlook_identity: Option<outlook_calendar_write::Identity>,
+}
+#[derive(serde::Deserialize)]
+struct CalendarInput {
+    #[serde(flatten)]
+    fields: EventFields,
+    #[serde(default)]
+    color: String,
+    outlook_identity: Option<outlook_calendar_write::Identity>,
+}
+fn calendar_provider_db(
+    path: &std::path::Path,
+    write: bool,
+) -> Result<rusqlite::Connection, String> {
+    use rusqlite::OpenFlags;
+    let flags = if write {
+        OpenFlags::SQLITE_OPEN_READ_WRITE
+    } else {
+        OpenFlags::SQLITE_OPEN_READ_ONLY
+    };
+    let db = rusqlite::Connection::open_with_flags(path, flags | OpenFlags::SQLITE_OPEN_NOFOLLOW)
+        .map_err(|_| "Could not open the Outlook calendar cache.")?;
+    db.busy_timeout(std::time::Duration::from_secs(4))
+        .map_err(|_| "The calendar cache is unavailable.")?;
+    db.pragma_update(None, "foreign_keys", true)
+        .map_err(|_| "The calendar cache is unavailable.")?;
+    Ok(db)
+}
 #[tauri::command]
-async fn events(start: Option<String>, end: Option<String>) -> Result<Vec<Event>, String> {
-    read(move |workspace| workspace.events(start.as_deref(), end.as_deref())).await
+async fn events(start: Option<String>, end: Option<String>) -> Result<Vec<CalendarEntry>, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let path = workspace_database().ok_or_else(|| StoreError::Missing.to_string())?;
+        let workspace = Workspace::open(&path).map_err(|e| e.to_string())?;
+        let provider = calendar_provider_db(&path, false)?;
+        let mut identities = std::collections::HashMap::new();
+        Ok(workspace
+            .events(start.as_deref(), end.as_deref())
+            .map_err(|e| StoreError::from(e).to_string())?
+            .into_iter()
+            .map(|mut event| {
+                let identity = if !event.editable && event.id > 0 && event.series_start.is_none() {
+                    identities
+                        .entry(event.id)
+                        .or_insert_with(|| {
+                            outlook_calendar_write::identity(&provider, event.id)
+                                .ok()
+                                .flatten()
+                        })
+                        .clone()
+                } else {
+                    None
+                };
+                event.editable |= identity.is_some();
+                CalendarEntry {
+                    event,
+                    outlook_identity: identity,
+                }
+            })
+            .collect())
+    })
+    .await
+    .map_err(|_| "Could not read the calendar.".to_owned())?
 }
 async fn calendar_write<T: Send + 'static>(
     operation: impl FnOnce(&mut Workspace) -> Result<T, StoreError> + Send + 'static,
@@ -286,27 +402,95 @@ async fn calendar_write<T: Send + 'static>(
 #[tauri::command]
 async fn save_local_event(
     id: Option<i64>,
-    prior: Option<EventFields>,
-    fields: EventFields,
+    prior: Option<CalendarInput>,
+    fields: CalendarInput,
     personal: Option<bool>,
 ) -> Result<i64, String> {
-    calendar_write(move |db| {
-        if personal == Some(true) && id.is_none() && prior.is_none() {
-            db.create_personal_event(fields)
-        } else {
-            db.save_local_event(id, prior, fields)
+    if !fields.color.is_empty()
+        && !(fields.color.len() == 7
+            && fields.color.starts_with('#')
+            && fields.color[1..].bytes().all(|b| b.is_ascii_hexdigit()))
+    {
+        return Err("Choose a valid calendar color.".into());
+    }
+    if let Some(before) = prior
+        .as_ref()
+        .filter(|before| before.outlook_identity.is_some())
+    {
+        let before_id = before.outlook_identity.as_ref().unwrap().row_id;
+        if id != Some(before_id) {
+            return Err("The Outlook event changed.".into());
         }
+        let prior = prior.unwrap();
+        return tauri::async_runtime::spawn_blocking(move || {
+            let path = workspace_database().ok_or_else(|| StoreError::Missing.to_string())?;
+            let mut db = calendar_provider_db(&path, true)?;
+            outlook_calendar_write::write(
+                &mut db,
+                &prior.outlook_identity.unwrap(),
+                &prior.fields,
+                Some(&fields.fields),
+                |account| mail_sync::outlook_access(&path, account, "Calendars.ReadWrite"),
+            )?;
+            if prior.color != fields.color {
+                Workspace::open_for_calendar(&path)
+                    .and_then(|mut ws| ws.set_event_color(before_id, &fields.color))
+                    .map_err(|_| {
+                        "The Outlook edit was confirmed, but the display color could not be saved."
+                            .to_owned()
+                    })?;
+            }
+            Ok(before_id)
+        })
+        .await
+        .map_err(|_| "Could not start the Outlook event update.".to_owned())?;
+    }
+    calendar_write(move |db| {
+        let prior = prior.map(|value| value.fields);
+        let id = if personal == Some(true) && id.is_none() && prior.is_none() {
+            db.create_personal_event(fields.fields)?
+        } else {
+            db.save_local_event(id, prior, fields.fields)?
+        };
+        db.set_event_color(id, &fields.color)?;
+        Ok(id)
     })
     .await
 }
 #[tauri::command]
-async fn delete_local_event(id: i64, prior: EventFields) -> Result<(), String> {
-    calendar_write(move |db| db.delete_local_event(id, prior)).await
+async fn delete_local_event(id: i64, prior: CalendarInput) -> Result<(), String> {
+    if let Some(identity) = prior.outlook_identity {
+        if id != identity.row_id {
+            return Err("The Outlook event changed.".into());
+        }
+        return tauri::async_runtime::spawn_blocking(move || {
+            let path = workspace_database().ok_or_else(|| StoreError::Missing.to_string())?;
+            let mut db = calendar_provider_db(&path, true)?;
+            outlook_calendar_write::write(&mut db, &identity, &prior.fields, None, |account| {
+                mail_sync::outlook_access(&path, account, "Calendars.ReadWrite")
+            })
+        })
+        .await
+        .map_err(|_| "Could not start the Outlook event deletion.".to_owned())?;
+    }
+    calendar_write(move |db| db.delete_local_event(id, prior.fields)).await
 }
 
 #[tauri::command]
 async fn cached_folder_placements(id: i64) -> Result<Vec<(String, String, i64)>, String> {
     read(move |workspace| workspace.cached_folder_placements(id)).await
+}
+
+#[tauri::command]
+async fn apply_outlook_mail(
+    action: outlook_mail_write::OutlookMailAction,
+) -> Result<outlook_mail_write::OutlookMailReport, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let path = workspace_database().ok_or_else(|| StoreError::Missing.to_string())?;
+        outlook_mail_write::apply_outlook_mail(&path, &action)
+    })
+    .await
+    .map_err(|_| "Could not start the Outlook mail operation.".to_owned())?
 }
 
 #[tauri::command]
@@ -435,6 +619,10 @@ async fn export_calendar(window: tauri::WebviewWindow) -> Result<bool, String> {
 fn main() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
+        .setup(|_| {
+            launch_outlook_sync()?;
+            Ok(())
+        })
         .invoke_handler(tauri::generate_handler![
             folders,
             messages,
@@ -449,6 +637,7 @@ fn main() {
             save_draft,
             delete_plain_draft,
             draft_clipboard,
+            open_external_link,
             translate_draft,
             recent_sent_addresses,
             start_inbox_job,
@@ -458,6 +647,7 @@ fn main() {
             delete_local_event,
             cached_folder_placements,
             apply_local_mail,
+            apply_outlook_mail,
             save_message_text,
             export_theme,
             export_calendar

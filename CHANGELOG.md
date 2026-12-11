@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.2.0-alpha.18
+
+- Automatically sync Outlook mail folders in the background; Outlook folders show cached provider membership alongside existing local filing.
+- Add meeting-link and credential copy controls, calendar previews and context actions, and per-event display colors. Default body text to 15 px.
+- Support authorized Outlook message changes and conditional edits to supported Outlook events without a local-only fallback.
+
 ## 0.2.0-alpha.17
 
 - Added an Unread Folders tree, persisted sidebar sizing, tighter sidebar padding, and message loading as you scroll.

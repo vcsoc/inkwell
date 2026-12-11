@@ -19,7 +19,7 @@ window.InkwellTheme = (() => {
     mono: 'ui-monospace, Consolas, monospace', humanist: 'Verdana, sans-serif',
   };
   const defaults = { name: 'Waypoint Light', mode: 'light', font: 'system', heading: 'sans',
-    sidebar_font: 'system', font_size: 14, sidebar_size: 13, radius: 6, spacing: 100,
+    sidebar_font: 'system', font_size: 15, sidebar_size: 13, radius: 6, spacing: 100,
     sidebar_spacing: 100, density: 'comfortable', dark_controls: 'auto' };
   const ranges = { font_size: [12, 24], sidebar_size: [12, 24], radius: [0, 24],
     spacing: [50, 150], sidebar_spacing: [25, 150] };

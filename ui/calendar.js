@@ -25,6 +25,28 @@ window.InkwellCalendar = (() => {
   const wallMinute = (date) => date.getHours() * 60 + date.getMinutes() + date.getSeconds() / 60;
   const percentOfDay = (minutes) => `${minutes / minutesPerDay * 100}%`;
 
+  const colorValue = (value) => typeof value === 'string' && /^#[\da-f]{6}$/i.test(value) ? value.toLowerCase() : null;
+  const isSeries = (event) => event.series_start != null || Boolean(event.recurrence?.frequency && event.recurrence.frequency !== 'none');
+  const canonicalEvent = (event) => ({ ...event, start: event.series_start ?? event.start, end: event.series_end ?? event.end });
+  const readOnlyReason = (event) => event.edit_reason || event.read_only_reason || event.editReason || 'This event is read-only.';
+  let eventClipboard;
+
+  function eventColor(el, event) {
+    const color = colorValue(event.color);
+    if (color) {
+      el.classList.add('calendar-colored');
+      el.style.setProperty('--calendar-custom-color', color);
+    }
+  }
+
+  function linkedText(text, style) {
+    const el = node('p', null, style);
+    const meeting = window.InkwellMeeting;
+    if (meeting?.linkify) el.append(meeting.linkify(text));
+    else el.textContent = text;
+    return el;
+  }
+
   function timedBlocks(day, entries) {
     const midnight = parse(dateKey(day)), tomorrow = shift(midnight, 1);
     const blocks = entries.filter((event) => !event.all_day).map((event) => {
@@ -77,7 +99,11 @@ window.InkwellCalendar = (() => {
     const menu = node('div', null, 'calendar-context');
     menu.setAttribute('role', 'menu');
     menu.setAttribute('aria-label', 'Calendar actions');
-    let menuAnchor, menuListeners, draggingMonth, pendingMonthDraw;
+    const preview = node('div', null, 'calendar-event-preview');
+    preview.id = 'calendar-event-preview';
+    preview.setAttribute('role', 'tooltip');
+    let menuAnchor, menuListeners, previewAnchor, previewTimer, draggingMonth, pendingMonthDraw;
+    let moving = false;
     const picker = node('input'); picker.type = 'date'; picker.setAttribute('aria-label', 'Go to date');
     picker.onchange = () => { if (picker.value) { selected = parse(picker.value); void load(); } };
     const mode = node('select'); mode.setAttribute('aria-label', 'Calendar view');
@@ -129,11 +155,10 @@ window.InkwellCalendar = (() => {
       menu.remove();
       if (restoreFocus && anchor.isConnected) anchor.focus({ preventScroll: true });
     }
-    const isSeries = (event) => event.series_start != null || Boolean(event.recurrence?.frequency && event.recurrence.frequency !== 'none');
     async function deleteEvent(event) {
       const recurring = isSeries(event);
       if (!event.editable || deleting.has(event.id) || !window.confirm(recurring ? 'Delete this entire series?' : 'Delete this event?')) return;
-      const prior = { ...event, start: event.series_start ?? event.start, end: event.series_end ?? event.end };
+      const prior = canonicalEvent(event);
       deleting.add(event.id);
       status.textContent = recurring ? 'Deleting series...' : 'Deleting event...';
       try {
@@ -145,10 +170,57 @@ window.InkwellCalendar = (() => {
     function monthCellAt(x, y) {
       return document.elementsFromPoint(x, y).find((el) => el.matches('.calendar-month-cell') && surface.contains(el));
     }
+    function copyEvent(event, cut = false) {
+      eventClipboard = { event, cut };
+      status.textContent = cut ? 'Event cut. Paste on a date to move it.' : 'Event copied. Paste on a date to create a personal copy.';
+    }
+    function copySeed(event, day, minute) {
+      let start = event.startDate, end = event.endDate;
+      if (day) {
+        start = new Date(day.getFullYear(), day.getMonth(), day.getDate());
+        if (event.all_day) {
+          const utcDay = (date) => Date.UTC(date.getFullYear(), date.getMonth(), date.getDate());
+          end = shift(start, (utcDay(event.endDate) - utcDay(event.startDate)) / 86400000);
+        } else {
+          if (minute != null) start.setMinutes(minute);
+          else start.setHours(event.startDate.getHours(), event.startDate.getMinutes(), event.startDate.getSeconds(), event.startDate.getMilliseconds());
+          end = new Date(+start + (event.endDate - event.startDate));
+        }
+      }
+      return { title: event.title, notes: event.notes, location: event.location, color: colorValue(event.color) ?? '', all_day: event.all_day, start, end };
+    }
+    async function pasteEvent(day, minute) {
+      const clipboard = eventClipboard;
+      if (!clipboard || moving) return;
+      const { cut, event } = clipboard;
+      const { start, end, ...fields } = copySeed(event, day, minute);
+      if (!cut) {
+        edit(null, day, load, { ...fields, start, end });
+        return;
+      }
+      if (!event.editable || isSeries(event)) return;
+      moving = true;
+      status.textContent = 'Moving event...';
+      try {
+        await invoke('save_local_event', { id: event.id, prior: canonicalEvent(event), personal: false, fields: {
+          ...fields, start: event.all_day ? dateKey(start) : start.toISOString(), end: event.all_day ? dateKey(end) : end.toISOString(),
+          timezone: event.timezone || (event.all_day ? 'UTC' : Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC'),
+        } });
+        if (eventClipboard === clipboard) eventClipboard = null;
+        await load();
+      } catch (error) { status.textContent = String(error); }
+      finally { moving = false; }
+    }
+    const timeAt = (el, y) => {
+      const rect = el.getBoundingClientRect();
+      return Math.max(0, Math.min(1425, Math.floor((y - rect.top) / rect.height * 96) * 15));
+    };
+    contextTargets.set(surface, { get day() { return selected; } });
     function openMenu(e, keyboard) {
       const target = e.target;
       let origin = target;
-      while (origin && origin !== surface && !contextTargets.has(origin)) origin = origin.parentElement;
+      if (target.closest('a[href]')) return;
+      while (origin && origin !== workspace && !contextTargets.has(origin)) origin = origin.parentElement;
       const context = contextTargets.get(origin);
       if (!context) return;
       e.preventDefault();
@@ -156,14 +228,32 @@ window.InkwellCalendar = (() => {
       const hit = !keyboard && origin.closest('.calendar-month-week') && monthCellAt(e.clientX, e.clientY);
       const day = hit ? contextTargets.get(hit).day : context.day;
       closeMenu();
+      hidePreview();
+      const inDetails = details.open && details.contains(target);
+      const dismissDetails = () => { if (inDetails) details.close(); };
+      const minute = !keyboard && origin.matches('.calendar-hour-column') ? timeAt(origin, e.clientY) : null;
       menuAnchor = target.closest('button') || context.anchor || (origin.tabIndex >= 0 ? origin : origin.querySelector('.calendar-date')) || origin;
-      const actions = event ? [['View event', () => showDetails(day, [event])]]
-        : [['Add event', () => edit(null, day, load, { start: day, end: shift(day, 1), all_day: true })]];
-      if (event?.editable) {
+      const actions = [];
+      if (event) {
         const scope = isSeries(event) ? 'series' : 'event';
-        actions.push([`Edit ${scope}`, () => edit(event, day, load)], [`Delete ${scope}`, () => void deleteEvent(event)]);
+        if (!inDetails) actions.push(['View event', () => showDetails(day, [event])]);
+        if (event.editable) actions.push([`Edit ${scope}`, () => { dismissDetails(); edit(event, day, load); }]);
+        actions.push(['Copy event', () => { dismissDetails(); copyEvent(event); }]);
+        if (event.editable && !isSeries(event)) actions.push(['Cut event', () => { dismissDetails(); copyEvent(event, true); }]);
+        actions.push(['Duplicate as personal event', () => { dismissDetails(); edit(null, day, load, copySeed(event)); }]);
+        if (event.editable && !isSeries(event)) actions.push([event.all_day ? 'Convert to timed event' : 'Convert to all-day event', () => {
+          dismissDetails(); edit(event, day, load, { convert: true });
+        }]);
+        if (event.editable) actions.push([`Delete ${scope}`, () => { dismissDetails(); void deleteEvent(event); }]);
+      } else {
+        actions.push(['Add event', () => {
+          const start = parse(dateKey(day));
+          if (minute != null) start.setMinutes(minute);
+          edit(null, day, load, minute == null ? { start, end: shift(start, 1), all_day: true } : { start });
+        }]);
       }
-      if (view !== 'Day') actions.push(['Go to day', () => openDay(day)]);
+      if (eventClipboard) actions.push(['Paste event', () => { dismissDetails(); void pasteEvent(day, minute); }]);
+      if (view !== 'Day') actions.push(['Go to day', () => { dismissDetails(); openDay(day); }]);
       const items = actions.map(([label, action]) => {
         const item = button(label, () => { closeMenu(true); action(); });
         item.setAttribute('role', 'menuitem');
@@ -171,7 +261,7 @@ window.InkwellCalendar = (() => {
         return item;
       });
       menu.replaceChildren(...items);
-      workspace.append(menu);
+      (inDetails ? details : workspace).append(menu);
       const rect = menuAnchor.getBoundingClientRect();
       const x = keyboard ? rect.left : e.clientX, y = keyboard ? rect.bottom : e.clientY;
       menu.style.left = `${Math.max(4, Math.min(x, document.documentElement.clientWidth - menu.offsetWidth - 4))}px`;
@@ -205,10 +295,14 @@ window.InkwellCalendar = (() => {
       }, { signal });
       items[0].focus({ preventScroll: true });
     }
-    surface.addEventListener('contextmenu', (e) => openMenu(e, e.button !== 2));
-    surface.addEventListener('keydown', (e) => {
-      if (!e.repeat && (e.key === 'ContextMenu' || (e.shiftKey && e.key === 'F10'))) openMenu(e, true);
-    });
+    for (const region of [surface, details]) {
+      region.addEventListener('contextmenu', (e) => openMenu(e, e.button !== 2));
+      region.addEventListener('keydown', (e) => {
+        if (menu.contains(e.target)) return;
+        if (!e.repeat && (e.key === 'ContextMenu' || (e.shiftKey && e.key === 'F10'))) openMenu(e, true);
+      });
+    }
+    details.addEventListener('close', () => { if (details.contains(menu)) closeMenu(); });
     function dayButton(day, label) {
       const key = dateKey(day);
       const el = button(label, () => openDay(day), 'calendar-date');
@@ -227,9 +321,42 @@ window.InkwellCalendar = (() => {
       }
       return `${shortDate.format(event.startDate)}, ${timeLabel.format(event.startDate)} - ${shortDate.format(event.endDate)}, ${timeLabel.format(event.endDate)}`;
     }
+    function hidePreview() {
+      clearTimeout(previewTimer);
+      previewAnchor?.removeAttribute('aria-describedby');
+      previewAnchor = null;
+      preview.remove();
+    }
+    function queuePreview(anchor, event) {
+      if (menuListeners || details.open || previewAnchor === anchor) return;
+      hidePreview();
+      previewAnchor = anchor;
+      previewTimer = setTimeout(() => {
+        if (!anchor.isConnected || menuListeners || details.open) return hidePreview();
+        preview.classList.remove('calendar-colored');
+        eventColor(preview, event);
+        preview.replaceChildren(node('strong', event.title), node('p', eventDescription(event)));
+        if (event.location) preview.append(node('p', event.location, 'calendar-preview-excerpt'));
+        if (event.notes) preview.append(node('p', event.notes, 'calendar-preview-excerpt'));
+        workspace.append(preview);
+        const rect = anchor.getBoundingClientRect();
+        const gap = 6;
+        preview.style.left = `${Math.max(gap, Math.min(rect.left, document.documentElement.clientWidth - preview.offsetWidth - gap))}px`;
+        const below = rect.bottom + gap;
+        const top = below + preview.offsetHeight <= window.innerHeight ? below : rect.top - gap - preview.offsetHeight;
+        preview.style.top = `${Math.max(gap, top)}px`;
+        anchor.setAttribute('aria-describedby', preview.id);
+      }, 300);
+    }
+    surface.addEventListener('scroll', hidePreview);
     function eventRow(event, day) {
-      const row = node('article', null, 'record');
-      row.append(node('h3', event.title), node('p', [eventDescription(event), event.location].filter(Boolean).join(' | ')));
+      const row = node('article', null, 'record calendar-event-record');
+      eventColor(row, event);
+      row.tabIndex = 0;
+      contextTargets.set(row, { day, event });
+      row.append(node('h3', event.title), node('p', eventDescription(event)));
+      if (event.location) row.append(linkedText(event.location, 'calendar-event-location'));
+      window.InkwellMeeting?.renderDetails?.(row, event.location, event.notes);
       if (event.id < 0) row.append(node('p', 'Personal calendar'));
       if (isSeries(event)) {
         const { frequency, interval = 1 } = event.recurrence ?? {};
@@ -237,14 +364,21 @@ window.InkwellCalendar = (() => {
         const unit = units[frequency];
         row.append(node('p', unit ? `Repeats every ${interval === 1 ? unit : `${interval} ${unit}s`}` : 'Recurring event'));
       }
-      if (event.notes) row.append(node('p', event.notes, 'contact-notes'));
-      row.append(event.editable ? button(isSeries(event) ? 'Edit series' : 'Edit event', () => {
+      if (event.notes) row.append(linkedText(event.notes, 'contact-notes calendar-event-notes'));
+      if (!event.editable) row.append(node('p', readOnlyReason(event), 'metadata'));
+      const actions = node('div', null, 'calendar-record-actions');
+      if (event.editable) actions.append(button(isSeries(event) ? 'Edit series' : 'Edit event', () => {
         if (details.open) details.close();
         edit(event, day, load);
-      }) : node('p', 'Open in the legacy app to edit.'));
+      }));
+      const more = button('Event actions', (e) => openMenu(e, true));
+      more.setAttribute('aria-haspopup', 'menu');
+      actions.append(more);
+      row.append(actions);
       return row;
     }
     function showDetails(day, entries) {
+      hidePreview();
       const heading = node('h2', dayLabel.format(day)); heading.id = 'calendar-details-title';
       const header = node('div', null, 'calendar-details-header');
       header.append(heading, button('Close', () => details.close()));
@@ -254,9 +388,14 @@ window.InkwellCalendar = (() => {
     function eventButton(event, day, style, label = event.title) {
       const el = button(label, () => showDetails(day, [event]), style);
       contextTargets.set(el, { day, event });
-      el.title = `${event.title} | ${eventDescription(event)}`;
-      el.setAttribute('aria-label', el.title);
+      el.setAttribute('aria-label', `${event.title} | ${eventDescription(event)}`);
       if (event.all_day) el.classList.add('calendar-all-day');
+      eventColor(el, event);
+      el.addEventListener('pointerenter', (e) => { if (e.pointerType !== 'touch') queuePreview(el, event); });
+      el.addEventListener('pointerleave', () => { if (previewAnchor === el && document.activeElement !== el) hidePreview(); });
+      el.addEventListener('focus', () => queuePreview(el, event));
+      el.addEventListener('blur', () => { if (previewAnchor === el) hidePreview(); });
+      el.addEventListener('keydown', (e) => { if (e.key === 'Escape' && previewAnchor === el) hidePreview(); });
       return el;
     }
     function chips(cell, day, entries, limit) {
@@ -424,8 +563,7 @@ window.InkwellCalendar = (() => {
         column.setAttribute('aria-label', dayLabel.format(day));
         column.onclick = (e) => {
           if (e.target !== column) return;
-          const rect = column.getBoundingClientRect();
-          const minute = Math.max(0, Math.min(1425, Math.floor((e.clientY - rect.top) / rect.height * 96) * 15));
+          const minute = timeAt(column, e.clientY);
           const start = parse(dateKey(day)); start.setMinutes(minute);
           edit(null, day, load, { start });
         };
@@ -448,6 +586,7 @@ window.InkwellCalendar = (() => {
       pendingMonthDraw = false;
       draggingMonth = null;
       closeMenu(true);
+      hidePreview();
       const [first, days] = range();
       const dates = Array.from({ length: days }, (_, i) => shift(first, i));
       picker.value = dateKey(selected);
@@ -470,12 +609,12 @@ window.InkwellCalendar = (() => {
         const agenda = node('section', null, 'calendar-list');
         for (const day of dates) {
           const entries = forDay(day);
-          if (entries.length) agenda.append(node('h2', dayLabel.format(day)), ...entries.map((event) => {
-            const row = eventRow(event, day);
-            row.tabIndex = 0;
-            contextTargets.set(row, { day, event });
-            return row;
-          }));
+          if (entries.length) {
+            const group = node('section');
+            contextTargets.set(group, { day });
+            group.append(node('h2', dayLabel.format(day)), ...entries.map((event) => eventRow(event, day)));
+            agenda.append(group);
+          }
         }
         if (!agenda.hasChildNodes() && !status.textContent) agenda.append(node('p', 'No events in this date range.'));
         surface.append(agenda);
@@ -509,7 +648,7 @@ window.InkwellCalendar = (() => {
       const dialog = document.getElementById('event-dialog');
       const form = document.getElementById('event-form');
       const feedback = document.getElementById('event-status');
-      if (dialog.open) return false;
+      if (dialog.open || (event && !event.editable)) return false;
       const input = form.elements;
       const allDay = input.all_day;
       let working = false;
@@ -523,8 +662,14 @@ window.InkwellCalendar = (() => {
       input.title.value = event?.title ?? (typeof seed.title === 'string' ? seed.title.trim().slice(0, 200) : '');
       input.location.value = event?.location ?? (typeof seed.location === 'string' ? seed.location.slice(0, 500) : '');
       input.notes.value = event?.notes ?? (typeof seed.notes === 'string' ? seed.notes.slice(0, 10000) : '');
+      const currentColor = colorValue(event?.color ?? seed.color);
+      input.default_color.checked = !currentColor;
+      input.color.value = currentColor ?? '#4285f4';
+      const syncColor = () => { input.color.disabled = input.default_color.checked; };
+      input.default_color.onchange = syncColor;
+      syncColor();
       allDay.checked = event?.all_day ?? seed.all_day ?? false;
-      const canonical = event ? { ...event, start: event.series_start ?? event.start, end: event.series_end ?? event.end } : null;
+      const canonical = event ? canonicalEvent(event) : null;
       const defaultStart = seed.start instanceof Date ? seed.start : new Date(selected.getFullYear(), selected.getMonth(), selected.getDate(), 9);
       const defaultEnd = seed.end instanceof Date ? seed.end : (allDay.checked ? shift(defaultStart, 1) : new Date(+defaultStart + 3600000));
       assignDates(canonical ? parse(canonical.start, allDay.checked) : defaultStart, canonical ? parse(canonical.end, allDay.checked) : defaultEnd);
@@ -557,8 +702,19 @@ window.InkwellCalendar = (() => {
           input.start.type = input.end.type = allDay.checked ? 'date' : 'datetime-local';
           return;
         }
-        assignDates(start, allDay.checked && dateKey(start) === dateKey(end) ? shift(start, 1) : (end > start ? end : new Date(start.getTime() + 3600000)));
+        if (allDay.checked) {
+          const exclusiveEnd = wallMinute(end) || end.getMilliseconds() ? shift(end, 1) : end;
+          assignDates(start, dateKey(exclusiveEnd) > dateKey(start) ? exclusiveEnd : shift(start, 1));
+        } else {
+          const last = end > start ? shift(end, -1) : shift(start, 0);
+          start.setHours(9); last.setHours(10);
+          assignDates(start, last);
+        }
       };
+      if (seed.convert) {
+        allDay.checked = !allDay.checked;
+        allDay.onchange();
+      }
       feedback.textContent = '';
       const remove = document.getElementById('delete-event'); remove.hidden = !event;
       async function perform(command, args) {
@@ -576,7 +732,8 @@ window.InkwellCalendar = (() => {
       form.onsubmit = (e) => {
         e.preventDefault();
         const { title, location, notes, start, end } = Object.fromEntries(new FormData(form));
-        const fields = { title, location, notes, start, end, all_day: allDay.checked };
+        const fields = { title, location, notes, start, end, all_day: allDay.checked,
+          color: input.default_color.checked ? '' : colorValue(input.color.value) ?? '' };
         fields.timezone = fields.all_day ? 'UTC' : (Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC');
         if (frequency.value !== 'none') {
           fields.recurrence = { frequency: frequency.value, interval: Number(input.interval.value), count: Number(input.count.value),
@@ -587,6 +744,7 @@ window.InkwellCalendar = (() => {
           if (!Number.isFinite(+start) || !Number.isFinite(+end)) { feedback.textContent = 'Enter valid event times.'; return; }
           fields.start = start.toISOString(); fields.end = end.toISOString();
         }
+        if (fields.end <= fields.start) { feedback.textContent = 'The event must end after it starts.'; return; }
         void perform('save_local_event', { id: event?.id ?? null, prior: canonical, fields, personal: !event });
       };
       dialog.showModal();
