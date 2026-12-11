@@ -33,10 +33,12 @@ const path = require('node:path');
         if (name === 'draft_clipboard') return 'Clipboard fixture';
         if (name === 'translate_draft') return 'Texte de test';
         if (name === 'delete_plain_draft') { window.deletedDraft = args.expected; return; }
+        if (name === 'apply_outlook_mail') { window.readFixture = args.action; await new Promise(resolve => { window.completeRead = resolve; }); return { items: [{ status: 'synchronized' }] }; }
+        if (name === 'load_outlook_html') { window.hydratedMessage = args.id; return '<p><strong>Restored formatted message</strong></p><img src="https://images.example.test/2.gif">'; }
         if (name === 'message') return {
           subject: args.id === 1 ? 'Fixture message' : 'Second message', sender: 'sender@example.test',
           recipient: 'you@example.test', date: '2026-01-01', body: 'Fixture notes',
-          html_body: `<p><strong>Formatted fixture</strong><img src="https://images.example.test/${args.id}.gif" alt="Fixture image"
+          html_body: args.id === 2 ? null : `<p><strong>Formatted fixture</strong><img src="https://images.example.test/${args.id}.gif" alt="Fixture image"
             srcset="https://images.example.test/blocked-srcset.gif 2x" style="background:url(https://images.example.test/blocked-style.gif)"></p>
             <img src="http://images.example.test/blocked-http.gif"><iframe src="https://images.example.test/blocked-frame"></iframe>
             <form><input autofocus></form><a href="https://images.example.test/blocked-link">Link label</a>`,
@@ -57,7 +59,7 @@ const path = require('node:path');
         if (name === 'delete_contact') { contacts = []; return; }
         if (name === 'folders') return [{ key: 'inbox', label: 'Inbox' }];
         if (name === 'workspace_results') return { contacts: [{ title: 'Contact result', detail: 'fixture@example.test', target: '1' }], events: [{ title: 'Calendar result', detail: 'Library', target: '2026-01-03' }], folders: [{ title: 'Inbox folder', detail: '', target: 'inbox' }] };
-        if (name === 'messages') { window.searchFixture = args; return { rows: [{ id: 1, subject: 'Fixture message', sender: 'sender@example.test', date: '2026-01-01' }, { id: 2, subject: 'Second message', sender: 'sender@example.test', date: '2026-01-01' }], more: false }; }
+        if (name === 'messages') { window.searchFixture = args; return { rows: [{ id: 1, subject: 'Fixture message', sender: 'sender@example.test', date: '2026-01-01', unread: true, outlook_account: 'you@example.test' }, { id: 2, subject: 'Second message', sender: 'sender@example.test', date: '2026-01-01', unread: true, outlook_account: 'you@example.test' }], more: false }; }
         if (name === 'export_theme') { window.exportFixture = args; return true; }
         return [];
       } } };
@@ -160,9 +162,9 @@ const path = require('node:path');
     await button('Sync Outlook folders').click();
     await page.getByText('Syncing Outlook folders:', { exact: false }).waitFor();
     assert.equal(await page.locator('.masthead #sync-status').count(), 0);
-    const sidebar = await page.locator('#workspace-sidebar').boundingBox();
     const notice = await page.locator('#sync-notice').boundingBox();
-    assert.ok(notice.x >= sidebar.x + sidebar.width - 1);
+    assert.equal(notice.x, 0);
+    assert.equal(Math.round(notice.y + notice.height), page.viewportSize().height);
     assert.equal(await page.locator('.wordmark').evaluate((el) => getComputedStyle(el, '::after').height), '2px');
     const liveMark = page.locator('.wordmark-name');
     const animation = () => liveMark.evaluate((el) => getComputedStyle(el).animationName);
@@ -189,7 +191,7 @@ const path = require('node:path');
     for (const title of ['Contact result', 'Calendar result', 'Inbox folder']) await page.getByText(title, { exact: true }).waitFor();
     await page.waitForFunction(() => window.searchFixture?.search === 'fixture' && window.searchFixture.scope === 'all');
     await page.locator('.search-hit').filter({ hasText: 'Calendar result' }).click();
-    assert.equal(await page.getByLabel('Calendar view').inputValue(), 'Day');
+    assert.equal(await button('Day').getAttribute('aria-pressed'), 'true');
     await button('Mail').click();
     await page.getByLabel('Search workspace', { exact: true }).fill('tag:work');
     await page.getByLabel('Search scope', { exact: true }).selectOption('subfolders');
@@ -223,10 +225,10 @@ const path = require('node:path');
     assert.ok(bounds.width > 900 && bounds.height > 700);
     await button('Next month').click();
     for (const view of ['Week', 'Day']) {
-      await page.getByLabel('Calendar view').selectOption(view);
+      await button(view).click();
       await page.locator('.calendar-timeline').waitFor();
     }
-    for (const view of ['Agenda', 'Month']) await page.getByLabel('Calendar view').selectOption(view);
+    for (const view of ['Agenda', 'Month']) await button(view).click();
     await button('Today').click();
     await button('New event').click();
     await page.getByLabel('Title', { exact: true }).fill('Calendar smoke');
@@ -284,7 +286,20 @@ const path = require('node:path');
     await loadImages.click();
     await page.waitForFunction(() => document.querySelector('.message-formatted img')?.naturalWidth === 1);
     assert.deepEqual(requested, [{ path: '/1.gif', referrer: undefined }]);
+    const footer = page.getByRole('contentinfo', { name: 'Workspace activity' });
+    const footerBox = await footer.boundingBox();
+    assert.equal(Math.round(footerBox.y + footerBox.height), page.viewportSize().height);
     await openMail('Second message');
+    await page.waitForFunction(() => window.readFixture?.ids[0] === 1);
+    await page.locator('#reader').getByRole('heading', { name: 'Second message' }).waitFor();
+    assert.equal(await page.locator('[data-message-id="1"]').evaluate(el => el.classList.contains('unread')), true);
+    await footer.getByText('Marking previous message as read...').waitFor();
+    await page.evaluate(() => window.completeRead());
+    await footer.getByText('Previous message marked as read.').waitFor();
+    assert.equal(await page.locator('[data-message-id="1"]').evaluate(el => el.classList.contains('unread')), false);
+    await button('Show formatted email').click();
+    await page.getByText('Restored formatted message').waitFor();
+    assert.equal(await page.evaluate(() => window.hydratedMessage), 2);
     await loadImages.waitFor();
     assert.equal(await messageImage.count(), 0);
     await page.reload();

@@ -26,17 +26,41 @@ window.InkwellCalendar = (() => {
   const percentOfDay = (minutes) => `${minutes / minutesPerDay * 100}%`;
 
   const colorValue = (value) => typeof value === 'string' && /^#[\da-f]{6}$/i.test(value) ? value.toLowerCase() : null;
+  const localCalendar = { id: 'local', name: 'Personal / local', visible_by_default: true };
+  const calendarPalette = ['#397ce2', '#b64587', '#278675', '#c46720', '#755dcd', '#bc4149', '#257da0', '#748427', '#856147', '#8b52a1'];
+  const visibilityKey = 'inkwell.calendar.visibility';
+  const viewIcons = {
+    Month: 'M4 5h16v16H4zM8 3v4m8-4v4M4 10h16m-11 0v11m6-11v11M4 15h16',
+    Week: 'M4 5h16v16H4zM8 3v4m8-4v4M4 10h16m-11 0v11m6-11v11',
+    Day: 'M4 5h16v16H4zM8 3v4m8-4v4M4 10h16m-12 5h8',
+    Agenda: 'M8 5h12M8 12h12M8 19h12M4 5h.01M4 12h.01M4 19h.01',
+  };
+  function icon(path) {
+    const ns = 'http://www.w3.org/2000/svg';
+    const svg = document.createElementNS(ns, 'svg');
+    svg.setAttribute('viewBox', '0 0 24 24');
+    svg.setAttribute('aria-hidden', 'true');
+    const shape = document.createElementNS(ns, 'path');
+    shape.setAttribute('d', path);
+    svg.append(shape);
+    return svg;
+  }
+  function calendarVisibility() {
+    try {
+      return new Map(Object.entries(JSON.parse(localStorage.getItem(visibilityKey) || '{}'))
+        .filter(([, value]) => typeof value === 'boolean'));
+    } catch { return new Map(); }
+  }
   const isSeries = (event) => event.series_start != null || Boolean(event.recurrence?.frequency && event.recurrence.frequency !== 'none');
   const canonicalEvent = (event) => ({ ...event, start: event.series_start ?? event.start, end: event.series_end ?? event.end });
   const readOnlyReason = (event) => event.edit_reason || event.read_only_reason || event.editReason || 'This event is read-only.';
   let eventClipboard;
 
   function eventColor(el, event) {
-    const color = colorValue(event.color);
-    if (color) {
-      el.classList.add('calendar-colored');
-      el.style.setProperty('--calendar-custom-color', color);
-    }
+    const custom = colorValue(event.color);
+    el.classList.toggle('calendar-colored', Boolean(event.calendarColor || custom));
+    el.style.setProperty('--calendar-source-color', event.calendarColor || custom || '');
+    el.style.setProperty('--calendar-custom-color', custom || '');
   }
 
   function linkedText(text, style) {
@@ -106,10 +130,59 @@ window.InkwellCalendar = (() => {
     let moving = false;
     const picker = node('input'); picker.type = 'date'; picker.setAttribute('aria-label', 'Go to date');
     picker.onchange = () => { if (picker.value) { selected = parse(picker.value); void load(); } };
-    const mode = node('select'); mode.setAttribute('aria-label', 'Calendar view');
-    mode.append(...['Month', 'Week', 'Day', 'Agenda'].map((name) => node('option', name)));
-    mode.value = view;
-    mode.onchange = () => { view = mode.value; void load(); };
+    const viewButtons = node('div', null, 'calendar-view-buttons');
+    viewButtons.setAttribute('role', 'group');
+    viewButtons.setAttribute('aria-label', 'Calendar view');
+    for (const [name, path] of Object.entries(viewIcons)) {
+      const control = button(null, () => { if (view !== name) { view = name; void load(); } });
+      control.dataset.view = name;
+      control.title = name;
+      control.setAttribute('aria-label', name);
+      control.append(icon(path));
+      viewButtons.append(control);
+    }
+    const visibility = calendarVisibility();
+    const calendars = new Map();
+    const calendarList = node('div', null, 'calendar-picker');
+    calendarList.id = 'calendar-picker';
+    calendarList.setAttribute('popover', 'auto');
+    calendarList.setAttribute('role', 'group');
+    calendarList.setAttribute('aria-label', 'Visible calendars');
+    const calendarToggle = button('Calendars', () => {
+      const rect = calendarToggle.getBoundingClientRect();
+      calendarList.style.setProperty('--calendar-picker-left', `${rect.left}px`);
+      calendarList.style.setProperty('--calendar-picker-top', `${rect.bottom}px`);
+    }, 'calendar-picker-toggle');
+    calendarToggle.setAttribute('popovertarget', calendarList.id);
+    calendarToggle.append(icon('m6 9 6 6 6-6'));
+    let sourceSignature;
+    function updateCalendars(sources) {
+      const signature = JSON.stringify(sources);
+      if (signature === sourceSignature) return;
+      sourceSignature = signature;
+      calendars.clear();
+      const rows = sources.map((source, i) => {
+        const color = calendarPalette[i] ?? `hsl(${((i * 137.508) % 360).toFixed(4)} 58% 44%)`;
+        calendars.set(source.id, { ...source, color });
+        const row = node('label', null, 'calendar-picker-row');
+        const check = node('input'); check.type = 'checkbox';
+        check.checked = visibility.get(source.id) ?? source.visible_by_default;
+        check.onchange = () => {
+          visibility.set(source.id, check.checked);
+          try { localStorage.setItem(visibilityKey, JSON.stringify(Object.fromEntries(visibility))); } catch { /* Session-only preference. */ }
+          draw();
+        };
+        const swatch = node('span', null, 'calendar-swatch');
+        swatch.style.setProperty('--calendar-source-color', color);
+        swatch.setAttribute('aria-hidden', 'true');
+        const caption = node('span', source.name);
+        if (source.account) caption.append(node('small', source.account));
+        row.append(check, swatch, caption);
+        return row;
+      });
+      calendarList.replaceChildren(...rows);
+    }
+    updateCalendars([localCalendar]);
     navigation.append(button('Today', () => move(0)), previous, next);
     const exportButton = button('Export calendar', async () => {
       exportButton.disabled = true;
@@ -119,9 +192,9 @@ window.InkwellCalendar = (() => {
       } catch (error) { status.textContent = typeof error === 'string' ? error : 'Could not export the calendar.'; }
       finally { exportButton.disabled = false; }
     });
-    options.append(picker, mode, button('New event', newEvent, 'primary'), exportButton);
+    options.append(picker, viewButtons, calendarToggle, button('New event', newEvent, 'primary'), exportButton);
     bar.append(navigation, title, options);
-    workspace.append(bar, status, surface, details);
+    workspace.append(bar, status, surface, details, calendarList);
     root.append(workspace);
     function move(delta) {
       if (!delta) selected = new Date();
@@ -140,11 +213,11 @@ window.InkwellCalendar = (() => {
     function forDay(date) {
       const startOfDay = new Date(date.getFullYear(), date.getMonth(), date.getDate());
       const endOfDay = shift(startOfDay, 1);
-      return records.filter((event) => event.startDate < endOfDay && event.endDate > startOfDay);
+      return records.filter((event) => isVisible(event) && event.startDate < endOfDay && event.endDate > startOfDay);
     }
     function openDay(day) {
       selected = day;
-      view = mode.value = 'Day';
+      view = 'Day';
       void load();
     }
     function closeMenu(restoreFocus = false) {
@@ -333,7 +406,6 @@ window.InkwellCalendar = (() => {
       previewAnchor = anchor;
       previewTimer = setTimeout(() => {
         if (!anchor.isConnected || menuListeners || details.open) return hidePreview();
-        preview.classList.remove('calendar-colored');
         eventColor(preview, event);
         preview.replaceChildren(node('strong', event.title), node('p', eventDescription(event)));
         if (event.location) preview.append(node('p', event.location, 'calendar-preview-excerpt'));
@@ -582,6 +654,10 @@ window.InkwellCalendar = (() => {
       surface.append(timeline);
       return track.offsetHeight / 3; // Start at 08:00 local time.
     }
+    function isVisible(event) {
+      const id = event.calendar_id ?? localCalendar.id;
+      return visibility.get(id) ?? calendars.get(id)?.visible_by_default ?? true;
+    }
     function draw() {
       pendingMonthDraw = false;
       draggingMonth = null;
@@ -590,6 +666,7 @@ window.InkwellCalendar = (() => {
       const [first, days] = range();
       const dates = Array.from({ length: days }, (_, i) => shift(first, i));
       picker.value = dateKey(selected);
+      for (const control of viewButtons.children) control.setAttribute('aria-pressed', String(control.dataset.view === view));
       previous.setAttribute('aria-label', `Previous ${view.toLowerCase()}`);
       next.setAttribute('aria-label', `Next ${view.toLowerCase()}`);
       title.textContent = view === 'Month' ? monthLabel.format(month()) : view === 'Day'
@@ -634,7 +711,12 @@ window.InkwellCalendar = (() => {
         // The backend bounds use stored date prefixes, not browser-local dates.
         const data = await invoke('events', { start: dateKey(shift(first, -1)), end: dateKey(shift(first, days + 1)) });
         if (id !== ticket || !surface.isConnected) return;
-        records = data.map((event) => ({ ...event, startDate: parse(event.start, event.all_day), endDate: parse(event.end, event.all_day) }))
+        updateCalendars(data.calendars ?? [localCalendar]);
+        // Also accept event-only responses from older preview builds.
+        records = (data.events ?? data).map((event) => ({ ...event,
+          calendarColor: calendars.get(event.calendar_id ?? localCalendar.id)?.color,
+          startDate: parse(event.start, event.all_day), endDate: parse(event.end, event.all_day),
+        }))
           .filter((event) => event.endDate > event.startDate)
           .sort((a, b) => Number(b.all_day) - Number(a.all_day) || a.startDate - b.startDate);
         status.textContent = '';

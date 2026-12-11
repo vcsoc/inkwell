@@ -8,6 +8,7 @@ use std::{io, time::SystemTime};
 #[derive(Serialize)]
 pub struct Event {
     pub id: i64,
+    pub calendar_id: String,
     #[serde(flatten)]
     pub fields: EventFields,
     pub editable: bool,
@@ -16,6 +17,14 @@ pub struct Event {
     pub series_start: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub series_end: Option<String>,
+}
+
+#[derive(Serialize)]
+pub struct CalendarSource {
+    pub id: String,
+    pub name: String,
+    pub account: Option<String>,
+    pub visible_by_default: bool,
 }
 
 #[derive(Clone, Deserialize, Serialize, PartialEq, Eq)]
@@ -54,6 +63,7 @@ fn event_row(row: &Row<'_>) -> rusqlite::Result<Event> {
         row.get::<_, bool>(9)? && recurrence.is_ok() && timezone.parse::<chrono_tz::Tz>().is_ok();
     Ok(Event {
         id: row.get(0)?,
+        calendar_id: row.get(10)?,
         fields: EventFields {
             title: row.get(1)?,
             start: row.get(2)?,
@@ -72,21 +82,64 @@ fn event_row(row: &Row<'_>) -> rusqlite::Result<Event> {
 }
 
 impl Workspace {
+    pub fn calendar_sources(&self) -> rusqlite::Result<Vec<CalendarSource>> {
+        let mut sources = vec![CalendarSource {
+            id: "local".into(),
+            name: "Personal / local".into(),
+            account: None,
+            visible_by_default: true,
+        }];
+        sources.extend(self.collect(
+            "SELECT 'outlook:' || c.id, c.name, a.email, c.selected FROM outlook_calendars c
+             LEFT JOIN accounts a ON a.id=c.account_id WHERE c.removed=0 ORDER BY c.id",
+            [],
+            |r| {
+                Ok(CalendarSource {
+                    id: r.get(0)?,
+                    name: r.get(1)?,
+                    account: r.get(2)?,
+                    visible_by_default: r.get(3)?,
+                })
+            },
+        )?);
+        Ok(sources)
+    }
+
+    pub fn display_events(
+        &self,
+        start: Option<&str>,
+        end: Option<&str>,
+    ) -> rusqlite::Result<Vec<Event>> {
+        self.events_with_scope(start, end, true)
+    }
+
     pub fn events(&self, start: Option<&str>, end: Option<&str>) -> rusqlite::Result<Vec<Event>> {
+        self.events_with_scope(start, end, false)
+    }
+
+    fn events_with_scope(
+        &self,
+        start: Option<&str>,
+        end: Option<&str>,
+        include_unselected: bool,
+    ) -> rusqlite::Result<Vec<Event>> {
         let has_personal: bool = self.0.query_row(
             "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name='preview_personal_events')", [], |r| r.get(0),
         )?;
         let date_filter = "(?1 IS NULL OR substr(end,1,10)>=?1 OR CASE WHEN json_valid(recurrence) THEN json_extract(recurrence,'$.frequency')<>'none' ELSE 0 END) AND (?2 IS NULL OR substr(start,1,10)<?2)";
         let mut sql = format!(
-            "SELECT id,{FIELDS},({LOCAL}) FROM events WHERE (provider_calendar_id IS NULL OR EXISTS (SELECT 1 FROM outlook_calendars WHERE id=events.provider_calendar_id AND selected=1 AND removed=0)) AND {date_filter}"
+            "SELECT id,{FIELDS},({LOCAL}),COALESCE('outlook:' || provider_calendar_id, 'local')
+             FROM events WHERE (provider_calendar_id IS NULL OR EXISTS (
+                 SELECT 1 FROM outlook_calendars WHERE id=events.provider_calendar_id
+                 AND (?3 OR selected=1) AND removed=0)) AND {date_filter}"
         );
         if has_personal {
             sql.push_str(&format!(
-                " UNION ALL SELECT -id,{FIELDS},1 FROM preview_personal_events WHERE {date_filter}"
+                " UNION ALL SELECT -id,{FIELDS},1,'local' FROM preview_personal_events WHERE {date_filter}"
             ));
         }
         sql.push_str(" ORDER BY start,id");
-        let mut records = self.collect(&sql, params![start, end], event_row)?;
+        let mut records = self.collect(&sql, params![start, end, include_unselected], event_row)?;
         let has_color: bool = self.0.query_row("SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name='preview_event_colors')", [], |r| r.get(0))?;
         if has_color {
             let colors = self
@@ -126,6 +179,7 @@ impl Workspace {
                 fields.end = finish.to_rfc3339();
                 expanded.push(Event {
                     id: event.id,
+                    calendar_id: event.calendar_id.clone(),
                     fields,
                     editable: event.editable,
                     color: event.color.clone(),
@@ -370,7 +424,7 @@ fn check_prior(
     } else {
         ("events", LOCAL, id)
     };
-    let sql = format!("SELECT id,{FIELDS},({editable}) FROM {table} WHERE id=?");
+    let sql = format!("SELECT id,{FIELDS},({editable}),'local' FROM {table} WHERE id=?");
     let found = tx.query_row(&sql, [stored_id], event_row).optional()?;
     if !found.is_some_and(|event| event.editable && Some(&event.fields) == prior) {
         return Err(StoreError::Invalid(CONFLICT));
@@ -500,4 +554,63 @@ fn push_content_line(output: &mut String, line: &str) {
         width += bytes;
     }
     output.push_str("\r\n");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn calendar_display_includes_cached_unselected_sources_without_changing_export() {
+        let db = Workspace(rusqlite::Connection::open_in_memory().unwrap());
+        db.0.execute_batch(
+            "CREATE TABLE accounts(id INTEGER PRIMARY KEY, email TEXT);
+             INSERT INTO accounts VALUES(7,'work@example.test');
+             CREATE TABLE outlook_calendars(id INTEGER PRIMARY KEY, account_id INTEGER, name TEXT, selected INTEGER, removed INTEGER);
+             INSERT INTO outlook_calendars VALUES(1,7,'Work',1,0),(2,7,'Travel',0,0),(3,7,'Removed',1,1),(4,7,'Empty',1,0);
+             CREATE TABLE events(id INTEGER PRIMARY KEY, title TEXT, start TEXT, end TEXT, location TEXT DEFAULT '', notes TEXT DEFAULT '', all_day INTEGER DEFAULT 1, timezone TEXT DEFAULT 'UTC', recurrence TEXT DEFAULT '{\"frequency\":\"none\"}', provider_account_id INTEGER, provider_event_id TEXT, provider_calendar_id INTEGER);
+             INSERT INTO events(id,title,start,end,provider_calendar_id) VALUES
+               (1,'Work event','2026-03-05','2026-03-06',1),
+               (2,'Travel event','2026-03-05','2026-03-06',2),
+               (3,'Removed event','2026-03-05','2026-03-06',3),
+               (4,'Local event','2026-03-05','2026-03-06',NULL);",
+        ).unwrap();
+        db.0.execute_batch(PERSONAL_SCHEMA).unwrap();
+        db.0.execute("INSERT INTO preview_personal_events VALUES (1,'Personal event','2026-03-05','2026-03-06','','',1,'UTC','{\"frequency\":\"none\"}')", []).unwrap();
+        let sources = db.calendar_sources().unwrap();
+        assert_eq!(
+            sources
+                .iter()
+                .map(|source| (source.id.as_str(), source.visible_by_default))
+                .collect::<Vec<_>>(),
+            [
+                ("local", true),
+                ("outlook:1", true),
+                ("outlook:2", false),
+                ("outlook:4", true)
+            ]
+        );
+        assert_eq!(sources[2].account.as_deref(), Some("work@example.test"));
+        let events = db
+            .display_events(Some("2026-03-01"), Some("2026-04-01"))
+            .unwrap();
+        assert_eq!(
+            events
+                .iter()
+                .map(|event| (event.id, event.calendar_id.as_str(), event.editable))
+                .collect::<Vec<_>>(),
+            [
+                (-1, "local", true),
+                (1, "outlook:1", false),
+                (2, "outlook:2", false),
+                (4, "local", true)
+            ]
+        );
+        let ics = db.export_calendar_ics().unwrap();
+        for title in ["Work event", "Local event", "Personal event"] {
+            assert!(ics.contains(&format!("SUMMARY:{title}")));
+        }
+        assert!(!ics.contains("Travel event"));
+        assert!(!ics.contains("Removed event"));
+    }
 }

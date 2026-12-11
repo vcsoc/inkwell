@@ -22,10 +22,16 @@ const { chromium } = require('playwright');
     });
     await page.clock.setFixedTime(new Date('2026-03-12T16:00:00Z'));
     await page.addInitScript(() => {
-      const base = { location: '', notes: '', all_day: true, editable: true };
+      const base = { location: '', notes: '', all_day: true, editable: true, calendar_id: 'local' };
+      const calendars = [
+        { id: 'local', name: 'Personal / local', visible_by_default: true },
+        { id: 'outlook:2', name: 'Team calendar', account: 'work@example.test', visible_by_default: true },
+        { id: 'outlook:3', name: 'Conference calendar', account: 'work@example.test', visible_by_default: false },
+      ];
+      window.calendarCalls = [];
       let events = [
         { ...base, id: 1, title: 'Spring break', start: '2026-03-05', end: '2026-03-11' },
-        { ...base, id: 2, title: 'Overlap', start: '2026-03-06', end: '2026-03-08', editable: false },
+        { ...base, id: 2, title: 'Overlap', start: '2026-03-06', end: '2026-03-08', editable: false, calendar_id: 'outlook:2', color: '#123456' },
         { ...base, id: 3, title: 'Overnight', start: '2026-03-06T23:00:00-05:00', end: '2026-03-07T01:00:00-05:00', all_day: false },
         { ...base, id: 4, title: 'Exclusive boundary', start: '2026-03-06', end: '2026-03-07' },
         { ...base, id: 5, title: 'Hidden single', start: '2026-03-06', end: '2026-03-07' },
@@ -35,10 +41,12 @@ const { chromium } = require('playwright');
         })),
       ];
       window.__TAURI__ = { core: { invoke: async (name, args) => {
+        if (name === 'events' || name === 'export_calendar') window.calendarCalls.push([name, args ?? null]);
         if (name === 'events') {
           if (window.deferEvents) await new Promise((resolve) => { window.resolveEvents = resolve; });
-          return events;
+          return { calendars, events };
         }
+        if (name === 'export_calendar') return true;
         if (name === 'delete_local_event') {
           window.deleted = args;
           if (window.failDelete || (args.id === -9 && (args.prior.start !== '2026-03-10' || args.prior.end !== '2026-03-11'))) throw 'Event changed on the server.';
@@ -64,6 +72,14 @@ const { chromium } = require('playwright');
     const dialog = page.locator('#event-dialog');
     const field = (name) => dialog.locator(`[name="${name}"]`);
     const cancel = () => dialog.locator('#cancel-event').click();
+    const views = page.getByRole('group', { name: 'Calendar view' });
+    const viewButton = (name) => views.getByRole('button', { name, exact: true });
+    const calendarToggle = page.getByRole('button', { name: 'Calendars', exact: true });
+    const calendars = page.getByRole('group', { name: 'Visible calendars' });
+    const local = calendars.getByRole('checkbox', { name: 'Personal / local' });
+    const team = calendars.getByRole('checkbox', { name: /Team calendar/ });
+    const conference = calendars.getByRole('checkbox', { name: /Conference calendar/ });
+    const color = (locator, property) => locator.evaluate((el, name) => getComputedStyle(el)[name], property);
     const spring = chip('Spring break');
     await spring.nth(1).waitFor();
     assert.equal(await spring.count(), 2);
@@ -78,6 +94,56 @@ const { chromium } = require('playwright');
     assert.ok(rect1.width > unit * 2.8 && rect2.width > unit * 2.8, 'Each week has one chip spanning three columns');
     assert.notEqual(rect1.y, (await chip('Overlap').boundingBox()).y, 'Overlapping segments occupy separate lanes');
     assert.notEqual(rect1.y, (await chip('Overnight').boundingBox()).y, 'Three overlapping spanning events stay visible');
+    assert.equal(await viewButton('Month').getAttribute('aria-pressed'), 'true');
+    for (const name of ['Month', 'Week', 'Day', 'Agenda']) assert.equal(await viewButton(name).locator('svg').count(), 1);
+    await calendarToggle.click();
+    assert.equal(await calendars.getByRole('checkbox').count(), 3);
+    assert.equal(await local.isChecked(), true);
+    assert.equal(await conference.isChecked(), false, 'Include a cached calendar without events');
+    const swatch = (check) => check.locator('..').locator('.calendar-swatch');
+    const localColor = await color(swatch(local), 'backgroundColor');
+    const teamColor = await color(swatch(team), 'backgroundColor');
+    assert.equal(new Set([localColor, teamColor, await color(swatch(conference), 'backgroundColor')]).size, 3);
+    assert.equal(await color(spring.first(), 'borderInlineStartColor'), localColor);
+    assert.equal(await color(chip('Overlap'), 'borderInlineStartColor'), teamColor, 'Calendar stripe survives a custom event fill');
+    const calls = await page.evaluate(() => window.calendarCalls.length);
+    await team.uncheck();
+    await conference.check();
+    assert.equal(await chip('Overlap').count(), 0);
+    assert.equal(await spring.count(), 2);
+    assert.equal(await page.evaluate(() => window.calendarCalls.length), calls, 'Visibility is display-only');
+    await page.keyboard.press('Escape');
+    await calendars.waitFor({ state: 'hidden' });
+    await page.getByRole('button', { name: 'Export calendar' }).click();
+    await page.getByText('Calendar exported.').waitFor();
+    assert.deepEqual(await page.evaluate(() => window.calendarCalls.at(-1)), ['export_calendar', null]);
+    await page.reload();
+    await page.getByRole('button', { name: 'Calendar', exact: true }).click();
+    await spring.nth(1).waitFor();
+    await calendarToggle.click();
+    assert.equal(await team.isChecked(), false);
+    assert.equal(await conference.isChecked(), true);
+    await team.check();
+    await conference.uncheck();
+    await local.uncheck();
+    assert.equal(await spring.count(), 0);
+    await page.keyboard.press('Escape');
+    await page.getByLabel('Go to date').fill('2026-03-06');
+    for (const name of ['Week', 'Day', 'Agenda']) {
+      await viewButton(name).click();
+      assert.equal(await viewButton(name).getAttribute('aria-pressed'), 'true');
+      const event = name === 'Agenda'
+        ? page.locator('.calendar-event-record').filter({ hasText: 'Overlap' }).first()
+        : page.locator('.calendar-timeline .calendar-chip').filter({ hasText: 'Overlap' }).first();
+      await event.waitFor();
+      assert.equal(await color(event, 'borderInlineStartColor'), teamColor);
+      assert.equal(await page.locator('.calendar-surface').getByText('Spring break').count(), 0);
+    }
+    await calendarToggle.click();
+    await local.check();
+    await page.keyboard.press('Escape');
+    await viewButton('Month').click();
+    await spring.nth(1).waitFor();
 
     async function drag(from, to, onDates = false, beforeRelease = async () => {}) {
       const point = async (day) => {
@@ -189,11 +255,11 @@ const { chromium } = require('playwright');
     const saturday = await cell('07').boundingBox();
     await page.mouse.click(saturday.x + saturday.width / 2, dragged.y + dragged.height / 2, { button: 'right' });
     await item('Go to day').click();
-    assert.equal(await page.getByLabel('Calendar view').inputValue(), 'Day');
+    assert.equal(await viewButton('Day').getAttribute('aria-pressed'), 'true');
     assert.equal(await page.getByLabel('Go to date').inputValue(), '2026-03-07');
 
     await page.evaluate(() => { window.deferEvents = true; });
-    await page.getByLabel('Calendar view').selectOption('Month');
+    await viewButton('Month').click();
     await drag('07', '08', true, async () => {
       await page.evaluate(() => { window.deferEvents = false; window.resolveEvents(); });
       await page.getByText('Loading calendar...').waitFor({ state: 'hidden' });
@@ -210,9 +276,14 @@ const { chromium } = require('playwright');
     assert.ok(mobileMenu.x >= 0 && mobileMenu.x + mobileMenu.width <= 390);
     assert.ok(mobileMenu.y >= 0 && mobileMenu.y + mobileMenu.height <= 750);
     await page.keyboard.press('Escape');
+    await calendarToggle.click();
+    const mobileCalendars = await calendars.boundingBox();
+    assert.ok(mobileCalendars.x >= 0 && mobileCalendars.x + mobileCalendars.width <= 390);
+    assert.ok(mobileCalendars.y >= 0 && mobileCalendars.y + mobileCalendars.height <= 750);
+    await page.keyboard.press('Escape');
     await date('07').click();
-    assert.equal(await page.getByLabel('Calendar view').inputValue(), 'Day');
+    assert.equal(await viewButton('Day').getAttribute('aria-pressed'), 'true');
     assert.deepEqual(errors, []);
-    console.log('Calendar month drag, week segments, and context menu passed.');
+    console.log('Calendar filters, view icons, month drag, week segments, and context menu passed.');
   } finally { await browser.close(); }
 })().catch((error) => { console.error(error); process.exitCode = 1; });

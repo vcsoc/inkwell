@@ -2,7 +2,7 @@
 
 use inkwell_tauri::{
     Folder, MailFilters, Message, MessagePage, StoreError, Workspace,
-    calendar::{Event, EventFields},
+    calendar::{CalendarSource, Event, EventFields},
     contacts::{Contact, ContactFields},
     drafts::{DraftFields, DraftVersion},
     workspace_database,
@@ -50,6 +50,18 @@ async fn workspace_results(query: String) -> Result<inkwell_tauri::WorkspaceResu
 #[tauri::command]
 async fn message(id: i64) -> Result<Message, String> {
     read(move |workspace| workspace.message(id)).await
+}
+#[tauri::command]
+async fn load_outlook_html(id: i64) -> Result<Option<String>, String> {
+    if id <= 0 {
+        return Err("Select an Outlook message first.".into());
+    }
+    tauri::async_runtime::spawn_blocking(move || {
+        let path = workspace_database().ok_or_else(|| StoreError::Missing.to_string())?;
+        mail_sync::hydrate_outlook_html(&path, id).map_err(|error| error.to_string())
+    })
+    .await
+    .map_err(|_| "Could not start loading the formatted message.".to_owned())?
 }
 #[tauri::command]
 async fn set_remote_images(id: i64, html: String, allow: bool) -> Result<(), String> {
@@ -327,6 +339,11 @@ struct CalendarEntry {
     event: Event,
     outlook_identity: Option<outlook_calendar_write::Identity>,
 }
+#[derive(serde::Serialize)]
+struct CalendarRead {
+    calendars: Vec<CalendarSource>,
+    events: Vec<CalendarEntry>,
+}
 #[derive(serde::Deserialize)]
 struct CalendarInput {
     #[serde(flatten)]
@@ -354,14 +371,17 @@ fn calendar_provider_db(
     Ok(db)
 }
 #[tauri::command]
-async fn events(start: Option<String>, end: Option<String>) -> Result<Vec<CalendarEntry>, String> {
+async fn events(start: Option<String>, end: Option<String>) -> Result<CalendarRead, String> {
     tauri::async_runtime::spawn_blocking(move || {
         let path = workspace_database().ok_or_else(|| StoreError::Missing.to_string())?;
         let workspace = Workspace::open(&path).map_err(|e| e.to_string())?;
         let provider = calendar_provider_db(&path, false)?;
         let mut identities = std::collections::HashMap::new();
-        Ok(workspace
-            .events(start.as_deref(), end.as_deref())
+        let calendars = workspace
+            .calendar_sources()
+            .map_err(|e| StoreError::from(e).to_string())?;
+        let events = workspace
+            .display_events(start.as_deref(), end.as_deref())
             .map_err(|e| StoreError::from(e).to_string())?
             .into_iter()
             .map(|mut event| {
@@ -383,7 +403,8 @@ async fn events(start: Option<String>, end: Option<String>) -> Result<Vec<Calend
                     outlook_identity: identity,
                 }
             })
-            .collect())
+            .collect();
+        Ok(CalendarRead { calendars, events })
     })
     .await
     .map_err(|_| "Could not read the calendar.".to_owned())?
@@ -629,6 +650,7 @@ fn main() {
             workspace_results,
             message,
             set_remote_images,
+            load_outlook_html,
             contacts,
             save_contact,
             delete_contact,

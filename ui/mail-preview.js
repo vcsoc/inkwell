@@ -67,12 +67,11 @@ window.InkwellMailPreview = (() => {
     return control;
   }
 
-  function mount(message, body, toolbar, save, isCurrent, paintIcon) {
-    const formatted = preview(message.html_body);
-    if (!formatted) return;
+  function mount(message, body, toolbar, save, isCurrent, paintIcon, hydrate) {
+    let formatted = preview(message.html_body);
     const view = document.createElement('div');
     view.className = 'message-body message-formatted';
-    view.append(formatted.fragment);
+    if (formatted) view.append(formatted.fragment);
     body.after(view);
     const status = document.createElement('p');
     status.className = 'metadata reader-content-status';
@@ -81,41 +80,62 @@ window.InkwellMailPreview = (() => {
     const actions = document.createElement('div');
     actions.className = 'theme-actions reader-content-actions';
     toolbar.append(actions);
-    let showFormatted = true;
+    let showFormatted = Boolean(formatted);
     let allow = message.allow_remote_images === true;
     let busy = false;
-    const format = button('', () => { showFormatted = !showFormatted; paint(); });
-    const remote = button('', async () => {
+    let tried = Boolean(message.html_body);
+    async function ensureFormatted() {
+      if (formatted) return true;
+      if (!hydrate || tried) return false;
+      const html = await hydrate();
+      if (!isCurrent()) return false;
+      tried = true;
+      message.html_body = html;
+      formatted = preview(html);
+      if (formatted) view.append(formatted.fragment);
+      return Boolean(formatted);
+    }
+    async function change(remoteRequested) {
       if (busy) return;
       busy = true;
-      paint('Saving image preference...');
+      paint(formatted ? 'Saving image preference...' : 'Loading formatted email from Outlook...');
+      let notice;
       try {
-        await save(!allow);
-        if (!isCurrent()) return;
-        allow = !allow;
-        busy = false;
-        paint();
+        if (!await ensureFormatted()) notice = 'Only plain text is available for this message.';
+        else if (remoteRequested) {
+          showFormatted = true;
+          if (!formatted.images.length) notice = 'This message has no supported remote images.';
+          else { await save(!allow); allow = !allow; }
+        } else showFormatted = !showFormatted;
       } catch (error) {
-        if (!isCurrent()) return;
+        notice = typeof error === 'string' ? error : 'Could not update this preview. Try again.';
+      } finally {
         busy = false;
-        paint(typeof error === 'string' ? error : 'Could not save the image preference. Try again.');
+        if (isCurrent()) paint(notice);
       }
+    }
+    const format = button('', () => {
+      if (formatted) { showFormatted = !showFormatted; paint(); }
+      else void change(false);
     });
+    const remote = button('', () => void change(true));
     remote.setAttribute('aria-describedby', 'reader-image-notice');
     status.id = 'reader-image-notice';
     actions.append(format, remote);
 
     function paint(notice) {
       paintIcon(format, showFormatted ? 'Show plain text' : 'Show formatted email', showFormatted ? 'text' : 'formatted');
-      format.disabled = remote.disabled = busy;
+      format.disabled = busy || (!formatted && (!hydrate || tried));
       paintIcon(remote, allow ? 'Block remote content' : 'Load remote content', allow ? 'block' : 'images');
-      remote.hidden = !showFormatted || !formatted.images.length;
+      remote.disabled = busy || (formatted ? !formatted.images.length : (!hydrate || tried));
+      if (format.disabled && !busy) format.title = 'Only plain text is available';
+      if (remote.disabled && !busy) remote.title = 'No supported remote images available';
       body.hidden = showFormatted;
       view.hidden = !showFormatted;
-      status.textContent = notice ?? (remote.hidden ? '' : allow
+      status.textContent = notice ?? (!formatted?.images.length ? '' : allow
         ? 'Remote images allowed for this email.'
         : 'Remote images blocked. Loading them may tell the sender you opened this email.');
-      for (const item of formatted.images) {
+      for (const item of formatted?.images || []) {
         if (showFormatted && allow && !item.image) {
           const image = document.createElement('img');
           image.alt = item.alt;

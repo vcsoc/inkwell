@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.2.0-alpha.19
+
+- Keep reader format and image controls visible; fetch missing formatted Outlook mail on demand and cache HTML during sync.
+- Dock live Outlook and operation status in a permanent footer. Mark the previous message read when switching messages without waiting for the server.
+- Add calendar visibility filters, calendar colors, and direct icon buttons for Month, Week, Day, and Agenda.
+
 ## 0.2.0-alpha.18
 
 - Automatically sync Outlook mail folders in the background; Outlook folders show cached provider membership alongside existing local filing.

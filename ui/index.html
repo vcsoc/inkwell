@@ -56,10 +56,6 @@
         <nav id="unread-folders" aria-label="Unread folders"></nav>
     </aside>
     <div id="sidebar-splitter" role="separator" aria-label="Resize sidebar" aria-orientation="vertical" aria-controls="workspace-sidebar" tabindex="0"></div>
-    <div id="sync-notice" class="notification-bar" hidden>
-      <span id="sync-status" role="status"></span>
-      <button id="dismiss-sync" type="button" aria-label="Dismiss notification" title="Dismiss notification">&times;</button>
-    </div>
     <main>
       <section id="index" aria-labelledby="title">
         <nav id="mail-tabs" aria-label="Open mail tabs" hidden></nav>
@@ -70,6 +66,11 @@
       </section>
       <section id="reader" aria-label="Message reader"><p class="placeholder">Select a message to read it here.</p></section>
     </main>
+    <footer id="sync-notice" class="notification-bar" aria-label="Workspace activity">
+      <span id="sync-indicator" aria-hidden="true"></span>
+      <span id="sync-status" role="status">Ready</span>
+      <span id="operation-status" role="status"></span>
+    </footer>
     <dialog id="event-dialog" aria-labelledby="event-title">
       <form id="event-form">
         <h2 id="event-title">New event</h2>
