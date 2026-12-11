@@ -15,6 +15,18 @@ pub mod vault;
 
 pub const SCHEMA: i64 = 22;
 pub const PAGE_SIZE: u32 = 50;
+pub const OUTLOOK_FAVORITE_CATEGORY: &str = "Inkwell Favorite";
+pub const OUTLOOK_PIN_CATEGORY: &str = "Inkwell Pinned";
+
+/// Optional cache extension for v22 workspaces. A missing pin row is unpinned.
+pub fn ensure_message_pin_status(db: &Connection) -> Result<()> {
+    db.execute_batch(
+        "CREATE TABLE IF NOT EXISTS main.message_pin_status (
+            message_id INTEGER PRIMARY KEY REFERENCES messages(id) ON DELETE CASCADE,
+            pinned INTEGER NOT NULL CHECK(pinned IN (0,1))
+        )",
+    )
+}
 
 const REMOTE_DESTINATION: &str = "CASE WHEN local_folder_override=1 AND folder NOT LIKE 'local-%' THEN local_destination_id ELSE remote_folder_id END";
 const REMOTE_VIEW_ROWS: &str =
@@ -196,6 +208,8 @@ pub struct MessageRow {
     pub date: String,
     pub unread: bool,
     pub starred: bool,
+    pub flagged: bool,
+    pub pinned: bool,
     pub has_attachments: Option<bool>,
     pub local: bool,
     pub outlook_account: Option<String>,
@@ -434,8 +448,24 @@ impl Workspace {
         } else {
             "NULL"
         };
+        let (has_flagged, has_pin_status): (bool, bool) = self.0.query_row(
+            "SELECT EXISTS(SELECT 1 FROM pragma_table_info('messages', 'main') WHERE name='flagged'),
+                    EXISTS(SELECT 1 FROM main.sqlite_schema WHERE type='table' AND name='message_pin_status')",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )?;
+        let flagged = if has_flagged {
+            "coalesce(flagged,0)"
+        } else {
+            "0"
+        };
+        let pinned = if has_pin_status {
+            "EXISTS(SELECT 1 FROM main.message_pin_status AS p WHERE p.message_id=messages.id AND p.pinned=1)"
+        } else {
+            "0"
+        };
         let sql = format!(
-            "{cte}SELECT id,sender,subject,date,unread,starred,{attachment_status},({local}),{outlook},(folder='trash' OR EXISTS(SELECT 1 FROM remote_folders WHERE id=messages.remote_folder_id AND well_known='deleteditems')) FROM messages WHERE {clause} ORDER BY {order} LIMIT ? OFFSET ?"
+            "{cte}SELECT id,sender,subject,date,unread,starred,{attachment_status},({local}),{outlook},(folder='trash' OR EXISTS(SELECT 1 FROM remote_folders WHERE id=messages.remote_folder_id AND well_known='deleteditems')),{flagged},{pinned} AS preview_pinned FROM messages WHERE {clause} ORDER BY preview_pinned DESC,{order} LIMIT ? OFFSET ?"
         );
         let mut statement = self.0.prepare(&sql)?;
         let read = |row: &Row<'_>| {
@@ -450,6 +480,8 @@ impl Workspace {
                 local: row.get(7)?,
                 outlook_account: row.get(8)?,
                 in_trash: row.get(9)?,
+                flagged: row.get(10)?,
+                pinned: row.get(11)?,
             })
         };
         let mut rows: Vec<MessageRow> = statement

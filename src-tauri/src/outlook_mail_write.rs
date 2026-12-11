@@ -1,6 +1,8 @@
 //! Provider-first mutations for connected Microsoft mail. Run on a blocking thread.
 
-use inkwell_tauri::SCHEMA;
+use inkwell_tauri::{
+    OUTLOOK_FAVORITE_CATEGORY, OUTLOOK_PIN_CATEGORY, SCHEMA, ensure_message_pin_status,
+};
 use reqwest::{Method, Url, blocking::Client};
 use rusqlite::{Connection, OpenFlags, OptionalExtension, TransactionBehavior, params};
 use serde::{Deserialize, Serialize};
@@ -29,6 +31,8 @@ const DESTINATION: &str =
 pub enum OutlookMailAction {
     SetRead { ids: Vec<i64>, read: bool },
     SetStarred { ids: Vec<i64>, starred: bool },
+    SetFlagged { ids: Vec<i64>, flagged: bool },
+    SetPinned { ids: Vec<i64>, pinned: bool },
     Trash { ids: Vec<i64> },
     PermanentlyDelete { ids: Vec<i64>, confirmed: bool },
     Move { ids: Vec<i64>, folder_id: i64 },
@@ -63,9 +67,25 @@ pub struct OutlookMailReport {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Operation {
     Read(bool),
-    Star(bool),
+    Flag(bool),
+    Category(ReservedCategory, bool),
     Folder { target: Target, copy: bool },
     Delete,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ReservedCategory {
+    Favorite,
+    Pin,
+}
+
+impl ReservedCategory {
+    fn name(self) -> &'static str {
+        match self {
+            Self::Favorite => OUTLOOK_FAVORITE_CATEGORY,
+            Self::Pin => OUTLOOK_PIN_CATEGORY,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -79,7 +99,12 @@ impl OutlookMailAction {
         use OutlookMailAction::*;
         let (ids, op) = match self {
             SetRead { ids, read } => (ids, Operation::Read(*read)),
-            SetStarred { ids, starred } => (ids, Operation::Star(*starred)),
+            SetStarred { ids, starred } => (
+                ids,
+                Operation::Category(ReservedCategory::Favorite, *starred),
+            ),
+            SetFlagged { ids, flagged } => (ids, Operation::Flag(*flagged)),
+            SetPinned { ids, pinned } => (ids, Operation::Category(ReservedCategory::Pin, *pinned)),
             PermanentlyDelete {
                 confirmed: false, ..
             } => return Err("Confirm permanent deletion before continuing.".into()),
@@ -507,6 +532,69 @@ fn recheck(db: &Connection, row: &Source, destination: Option<&Folder>) -> Resul
     Ok(())
 }
 
+fn categories(data: &Value) -> Option<Vec<&str>> {
+    data["categories"]
+        .as_array()?
+        .iter()
+        .map(Value::as_str)
+        .collect()
+}
+
+fn apply_category(
+    db: &mut Connection,
+    row: &Source,
+    category: ReservedCategory,
+    enabled: bool,
+    request: &mut impl FnMut(Method, Url, Option<Value>, u16) -> Result<Value, Failure>,
+) -> Result<(), Failure> {
+    // Keep the category read/modify/write together so Inkwell's concurrent edits
+    // do not replace one another's category lists.
+    let tx = db
+        .transaction_with_behavior(TransactionBehavior::Immediate)
+        .map_err(|_| Failure::failed(WORKSPACE))?;
+    recheck(&tx, row, None)?;
+    if matches!(category, ReservedCategory::Pin) {
+        ensure_message_pin_status(&tx).map_err(|_| Failure::failed(WORKSPACE))?;
+    }
+    let current = request(
+        Method::GET,
+        endpoint("messages", &row.remote, None, Some("id,categories")),
+        None,
+        200,
+    )?;
+    let mut expected = categories(&current)
+        .filter(|_| identity(&current, "id").as_deref() == Some(&*row.remote))
+        .ok_or_else(|| {
+            Failure::failed("Microsoft returned an unexpected Outlook message or category list.")
+        })?;
+    let is_reserved = |name: &&str| name.eq_ignore_ascii_case(category.name());
+    if expected.iter().any(is_reserved) != enabled {
+        if enabled {
+            expected.push(category.name());
+        } else {
+            expected.retain(|name| !is_reserved(name));
+        }
+        let response = request(
+            Method::PATCH,
+            endpoint("messages", &row.remote, None, None),
+            Some(json!({"categories":expected})),
+            200,
+        )?;
+        let mut actual = categories(&response)
+            .filter(|_| identity(&response, "id").as_deref() == Some(&*row.remote))
+            .ok_or_else(Failure::unknown)?;
+        expected.sort_unstable();
+        actual.sort_unstable();
+        if actual != expected {
+            return Err(Failure::unknown());
+        }
+    }
+    update_cache(&tx, row, CacheUpdate::Category(category, enabled))
+        .map_err(|_| Failure::cache(CACHE_PENDING))?;
+    tx.commit().map_err(|_| Failure::cache(CACHE_PENDING))?;
+    Ok(())
+}
+
 fn apply_one(
     db: &mut Connection,
     row: &Source,
@@ -514,6 +602,9 @@ fn apply_one(
     operation: Operation,
     request: &mut impl FnMut(Method, Url, Option<Value>, u16) -> Result<Value, Failure>,
 ) -> Result<(), Failure> {
+    if let Operation::Category(category, enabled) = operation {
+        return apply_category(db, row, category, enabled, request);
+    }
     recheck(db, row, destination)?;
     let current = request(
         Method::GET,
@@ -560,8 +651,8 @@ fn apply_one(
             }
             CacheUpdate::Read(read)
         }
-        Operation::Star(star) => {
-            let flag = if star { "flagged" } else { "notFlagged" };
+        Operation::Flag(flagged) => {
+            let flag = if flagged { "flagged" } else { "notFlagged" };
             let data = request(
                 Method::PATCH,
                 endpoint("messages", &row.remote, None, None),
@@ -573,8 +664,9 @@ fn apply_one(
             {
                 return Err(Failure::unknown());
             }
-            CacheUpdate::Star(star)
+            CacheUpdate::Flag(flagged)
         }
+        Operation::Category(..) => unreachable!("category edits are handled separately"),
         Operation::Delete => {
             request(
                 Method::POST,
@@ -639,7 +731,8 @@ const CACHE_PENDING: &str = "Microsoft confirmed the edit, but Inkwell could not
 
 enum CacheUpdate {
     Read(bool),
-    Star(bool),
+    Flag(bool),
+    Category(ReservedCategory, bool),
     Move(&'static str, Option<i64>),
     Delete,
 }
@@ -648,7 +741,14 @@ fn update_cache(db: &Connection, row: &Source, update: CacheUpdate) -> rusqlite:
     let key = format!("{}:graph:{}", row.account, row.remote);
     let changed = match update {
         CacheUpdate::Read(read) => db.execute("UPDATE main.messages SET unread=?4 WHERE id=?1 AND account_id=?2 AND remote_key=?3", params![row.id, row.account, key, !read])?,
-        CacheUpdate::Star(star) => db.execute("UPDATE main.messages SET starred=?4,flagged=?4 WHERE id=?1 AND account_id=?2 AND remote_key=?3", params![row.id, row.account, key, star])?,
+        CacheUpdate::Flag(flagged) => db.execute("UPDATE main.messages SET flagged=?4 WHERE id=?1 AND account_id=?2 AND remote_key=?3", params![row.id, row.account, key, flagged])?,
+        CacheUpdate::Category(ReservedCategory::Favorite, starred) => db.execute("UPDATE main.messages SET starred=?4 WHERE id=?1 AND account_id=?2 AND remote_key=?3", params![row.id, row.account, key, starred])?,
+        CacheUpdate::Category(ReservedCategory::Pin, pinned) => db.execute(
+            "INSERT INTO main.message_pin_status(message_id,pinned)
+             SELECT id,?4 FROM main.messages WHERE id=?1 AND account_id=?2 AND remote_key=?3
+             ON CONFLICT(message_id) DO UPDATE SET pinned=excluded.pinned",
+            params![row.id, row.account, key, pinned],
+        )?,
         CacheUpdate::Move(placement, destination) => db.execute(
             "UPDATE main.messages SET folder=?4,remote_folder_id=?5,local_folder_override=0,local_destination_id=NULL,
                restore_folder=CASE WHEN ?4='trash' AND folder!='trash' THEN folder ELSE restore_folder END,
@@ -742,6 +842,26 @@ mod tests {
         )
     }
 
+    fn get_categories(items: Value) -> Call {
+        (
+            Method::GET,
+            MESSAGE,
+            None,
+            200,
+            Ok(json!({"id":"row/+==","categories":items})),
+        )
+    }
+
+    fn patch_categories(expected: Value, response: Value) -> Call {
+        (
+            Method::PATCH,
+            MESSAGE,
+            Some(json!({"categories":expected})),
+            200,
+            Ok(response),
+        )
+    }
+
     fn get_folder(path: &'static str, id: &str) -> Call {
         (Method::GET, path, None, 200, Ok(json!({"id":id})))
     }
@@ -821,7 +941,7 @@ mod tests {
     }
 
     #[test]
-    fn read_and_star_commit_only_after_matching_acknowledgment() {
+    fn read_and_flag_commit_only_after_matching_acknowledgment() {
         let (_temp, path) = workspace();
         let report = perform(
             &path,
@@ -845,9 +965,9 @@ mod tests {
         assert!(!fields(&path).0);
         let report = perform(
             &path,
-            OutlookMailAction::SetStarred {
+            OutlookMailAction::SetFlagged {
                 ids: vec![4],
-                starred: true,
+                flagged: true,
             },
             [
                 get_message("InboxID"),
@@ -867,9 +987,9 @@ mod tests {
         );
         let report = perform(
             &path,
-            OutlookMailAction::SetStarred {
+            OutlookMailAction::SetFlagged {
                 ids: vec![4],
-                starred: true,
+                flagged: true,
             },
             [
                 get_message("InboxID"),
@@ -883,7 +1003,128 @@ mod tests {
             ],
         );
         assert_eq!(report.items[0].status, OutlookMailStatus::Synchronized);
-        assert_eq!(fields(&path), (false, true, true, "inbox".into(), Some(7)));
+        assert_eq!(fields(&path), (false, false, true, "inbox".into(), Some(7)));
+        let report = perform(
+            &path,
+            serde_json::from_value(json!({"action":"set_flagged","ids":[4],"flagged":false}))
+                .unwrap(),
+            [
+                get_message("InboxID"),
+                (
+                    Method::PATCH,
+                    MESSAGE,
+                    Some(json!({"flag":{"flagStatus":"notFlagged"}})),
+                    200,
+                    Ok(json!({"id":"row/+==","flag":{"flagStatus":"notFlagged"}})),
+                ),
+            ],
+        );
+        assert_eq!(report.synchronized, 1);
+        assert!(!fields(&path).2);
+    }
+
+    #[test]
+    fn category_edits_preserve_other_categories_and_do_not_change_the_flag() {
+        let (_temp, path) = workspace();
+        let db = Connection::open(&path).unwrap();
+        let pin = || {
+            db.query_row(
+                "SELECT pinned FROM message_pin_status WHERE message_id=4",
+                [],
+                |r| r.get::<_, bool>(0),
+            )
+            .unwrap()
+        };
+        let favorite = |starred| {
+            serde_json::from_value(json!({"action":"set_starred","ids":[4],"starred":starred}))
+                .unwrap()
+        };
+        let pinned = |pinned| {
+            serde_json::from_value(json!({"action":"set_pinned","ids":[4],"pinned":pinned}))
+                .unwrap()
+        };
+        let both = json!(["Client", OUTLOOK_FAVORITE_CATEGORY, OUTLOOK_PIN_CATEGORY]);
+        let starred = json!(["Client", OUTLOOK_FAVORITE_CATEGORY]);
+        let pin_only = json!(["Client", OUTLOOK_PIN_CATEGORY]);
+        let ack = |items| json!({"id":"row/+==","categories":items});
+
+        let report = perform(
+            &path,
+            favorite(true),
+            [
+                get_categories(json!(["Client"])),
+                patch_categories(starred.clone(), ack(starred.clone())),
+            ],
+        );
+        assert_eq!(report.synchronized, 1);
+        assert!(fields(&path).1);
+        assert!(!fields(&path).2);
+
+        let report = perform(
+            &path,
+            pinned(true),
+            [
+                get_categories(starred.clone()),
+                patch_categories(
+                    both.clone(),
+                    ack(json!([
+                        OUTLOOK_PIN_CATEGORY,
+                        "Client",
+                        OUTLOOK_FAVORITE_CATEGORY
+                    ])),
+                ),
+            ],
+        );
+        assert_eq!(report.synchronized, 1);
+        assert!(pin());
+
+        let report = perform(
+            &path,
+            favorite(false),
+            [
+                get_categories(both.clone()),
+                patch_categories(pin_only.clone(), ack(json!([OUTLOOK_PIN_CATEGORY]))),
+            ],
+        );
+        assert_eq!(report.items[0].status, OutlookMailStatus::Unknown);
+        assert!(fields(&path).1);
+
+        let report = perform(
+            &path,
+            favorite(false),
+            [
+                get_categories(both),
+                patch_categories(pin_only.clone(), ack(pin_only.clone())),
+            ],
+        );
+        assert_eq!(report.synchronized, 1);
+        assert!(!fields(&path).1);
+        assert!(pin());
+
+        let report = perform(
+            &path,
+            pinned(true),
+            [get_categories(json!(["Client", "inkwell pinned"]))],
+        );
+        assert_eq!(report.synchronized, 1);
+        assert!(pin());
+        let report = perform(
+            &path,
+            pinned(false),
+            [get_categories(json!(["Client", 123]))],
+        );
+        assert_eq!(report.items[0].status, OutlookMailStatus::Failed);
+        assert!(pin());
+        let report = perform(
+            &path,
+            pinned(false),
+            [
+                get_categories(pin_only),
+                patch_categories(json!(["Client"]), ack(json!(["Client"]))),
+            ],
+        );
+        assert_eq!(report.synchronized, 1);
+        assert!(!pin());
     }
 
     #[test]

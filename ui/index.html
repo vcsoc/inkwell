@@ -31,8 +31,8 @@
       <form id="mail-filters" aria-label="Mail filters" class="mail-filters">
         <label class="filter-toggle"><input name="unread" type="checkbox"> Unread</label>
         <label class="filter-toggle"><input name="starred" type="checkbox"> Starred</label>
-        <label>From <input name="from" type="date" aria-label="Mail from date"></label>
-        <label>To <input name="to" type="date" aria-label="Mail to date"></label>
+        <div class="mail-date-filter"><label>From <input name="from" type="date" aria-label="Mail from date"></label><button id="clear-from" class="toolbar-icon date-clear" type="button" aria-label="Clear from date" title="Clear from date"></button></div>
+        <div class="mail-date-filter"><label>To <input name="to" type="date" aria-label="Mail to date"></label><button id="clear-to" class="toolbar-icon date-clear" type="button" aria-label="Clear to date" title="Clear to date"></button></div>
         <label id="mail-sort" class="toolbar-icon" title="Sort mail: Newest first">
           <select name="order" aria-label="Mail order" title="Sort mail: Newest first"><option value="newest">Newest first</option><option value="oldest">Oldest first</option></select>
         </label>

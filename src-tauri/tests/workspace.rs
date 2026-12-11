@@ -216,6 +216,15 @@ fn reads_bookmarked_folders_and_existing_wal_without_mutating_the_store() {
     let archive = db.messages("archive", "", 0).unwrap();
     assert_eq!(archive.rows.len(), 2);
     assert!(archive.rows.iter().all(|row| row.has_attachments.is_none()));
+    assert!(archive.rows.iter().all(|row| !row.flagged && !row.pinned));
+    inkwell_tauri::ensure_message_pin_status(&writer).unwrap();
+    writer
+        .execute_batch(
+            "ALTER TABLE messages ADD COLUMN flagged INTEGER NOT NULL DEFAULT 0;
+             UPDATE messages SET flagged=1 WHERE id=1;
+             INSERT INTO message_pin_status VALUES (2,1),(6,0);",
+        )
+        .unwrap();
     writer
         .execute_batch(
             "CREATE TABLE message_attachment_status(
@@ -234,8 +243,24 @@ fn reads_bookmarked_folders_and_existing_wal_without_mutating_the_store() {
             .iter()
             .map(|row| (row.id, row.has_attachments))
             .collect::<Vec<_>>(),
-        vec![(6, None), (5, None), (2, Some(false)), (1, Some(true))],
+        vec![(2, Some(false)), (6, None), (5, None), (1, Some(true))],
     );
+    assert_eq!(
+        archive
+            .rows
+            .iter()
+            .map(|row| (row.id, row.flagged, row.pinned))
+            .collect::<Vec<_>>(),
+        vec![
+            (2, false, true),
+            (6, false, false),
+            (5, false, false),
+            (1, true, false)
+        ],
+    );
+    let annotations = serde_json::to_value(&archive.rows[0]).unwrap();
+    assert_eq!(annotations["flagged"], false);
+    assert_eq!(annotations["pinned"], true);
     assert_eq!(db.messages("remote:2", "", 0).unwrap().rows.len(), 2);
     assert_eq!(db.messages("starred", "", 0).unwrap().rows[0].id, 2);
     assert_eq!(db.messages("drafts", "", 0).unwrap().rows[0].id, 4);

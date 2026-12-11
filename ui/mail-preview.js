@@ -16,7 +16,7 @@ window.InkwellMailPreview = (() => {
   }
 
   function preview(html) {
-    if (!html?.trim() || html.length > 500_000) return null;
+    if (!html?.trim() || html.length > 1_000_000) return null;
     // A template does not load its resources. Copy only safe elements and text;
     // never attach the original nodes, attributes, or styles to the document.
     const template = document.createElement('template');
@@ -28,7 +28,7 @@ window.InkwellMailPreview = (() => {
     while (stack.length) {
       const [node, target] = stack.pop();
       if (!node) continue;
-      if (++visited > 20_000) return null;
+      if (++visited > 60_000) return null;
       if (node.nextSibling) stack.push([node.nextSibling, target]);
       if (node.nodeType === Node.TEXT_NODE) {
         target.append(document.createTextNode(node.data));
@@ -154,6 +154,13 @@ window.InkwellMailPreview = (() => {
     let allow = message.allow_remote_images === true;
     let busy = false;
     let tried = Boolean(message.html_body);
+    function showTextAsHtml() {
+      if (formatted || view.childNodes.length) return;
+      const text = document.createElement('div');
+      text.className = 'message-plain message-body';
+      text.append(readableText(message.body));
+      view.append(text);
+    }
     async function ensureFormatted() {
       if (formatted) return true;
       if (!hydrate || tried) return false;
@@ -162,7 +169,7 @@ window.InkwellMailPreview = (() => {
       tried = true;
       message.html_body = html;
       formatted = preview(html);
-      if (formatted) view.append(formatted.fragment);
+      if (formatted) view.replaceChildren(formatted.fragment);
       return Boolean(formatted);
     }
     async function change(remoteRequested) {
@@ -171,13 +178,17 @@ window.InkwellMailPreview = (() => {
       paint(formatted ? 'Saving image preference...' : 'Loading formatted email from Outlook...');
       let notice;
       try {
-        if (!await ensureFormatted()) notice = 'Only plain text is available for this message.';
+        if (!await ensureFormatted()) {
+          if (!remoteRequested) { showTextAsHtml(); showFormatted = true; }
+          notice = remoteRequested ? 'No supported remote images are available for this message.' : 'Original HTML unavailable. Showing a formatted copy of the text.';
+        }
         else if (remoteRequested) {
           showFormatted = true;
           if (!formatted.images.length) notice = 'This message has no supported remote images.';
           else { await save(!allow); allow = !allow; }
         } else showFormatted = !showFormatted;
       } catch (error) {
+        if (!remoteRequested && isCurrent() && !formatted) { showTextAsHtml(); showFormatted = true; }
         notice = typeof error === 'string' ? error : 'Could not update this preview. Try again.';
       } finally {
         busy = false;
@@ -185,7 +196,7 @@ window.InkwellMailPreview = (() => {
       }
     }
     const format = button('', () => {
-      if (formatted) { showFormatted = !showFormatted; paint(); }
+      if (formatted || showFormatted) { showFormatted = !showFormatted; paint(); }
       else void change(false);
     });
     const remote = button('', () => void change(true));
@@ -195,11 +206,9 @@ window.InkwellMailPreview = (() => {
 
     function paint(notice) {
       paintIcon(format, showFormatted ? 'Show plain text' : 'Show formatted email', showFormatted ? 'text' : 'formatted');
-      format.disabled = busy || (!formatted && (!hydrate || tried));
+      format.disabled = busy;
       paintIcon(remote, allow ? 'Block remote content' : 'Load remote content', allow ? 'block' : 'images');
-      remote.disabled = busy || (formatted ? !formatted.images.length : (!hydrate || tried));
-      if (format.disabled && !busy) format.title = 'Only plain text is available';
-      if (remote.disabled && !busy) remote.title = 'No supported remote images available';
+      remote.disabled = busy;
       body.hidden = showFormatted;
       view.hidden = !showFormatted;
       notify(notice ?? (!formatted?.images.length ? '' : allow

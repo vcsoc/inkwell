@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.2.0-alpha.21
+
+- Enlarge toolbar icons, slightly increase top-bar text, and add a separate clear button for each date filter.
+- Keep email-format controls usable for long HTML newsletters and messages without an original HTML body.
+- Add sender labels and quick pin, flag, favorite, attachment, and archive controls to message rows.
+
 ## 0.2.0-alpha.20
 
 - Make Outlook formatted-message requests retry transient failures and use a compatible fallback while keeping the plain-text message available.

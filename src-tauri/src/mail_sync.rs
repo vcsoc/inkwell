@@ -679,10 +679,8 @@ fn hydrate_message<T>(
     };
     let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let current = recheck_message(&tx, id, &expected, &secret)?;
-    if let Some(from) = message.from.as_ref().map(|from| &from.email_address)
-        && current.sender == expected.sender
-        && same_sender_address(&current.sender, &from.address)
-        && let Some(sender) = sender_with_name(&current.sender, from.name.as_deref())
+    if current.sender == expected.sender
+        && let Some(sender) = enrich_sender(&current.sender, message.from.as_ref())
     {
         register_keys(&tx)?;
         if tx.execute(
@@ -1550,6 +1548,14 @@ fn display_sender(from: Option<&Recipient>) -> Cow<'_, str> {
     sender_with_name(address, name.as_deref()).map_or(Cow::Borrowed(address), Cow::Owned)
 }
 
+fn enrich_sender(cached: &str, from: Option<&Recipient>) -> Option<String> {
+    let from = &from?.email_address;
+    if !same_sender_address(cached, &from.address) {
+        return None;
+    }
+    sender_with_name(cached, from.name.as_deref())
+}
+
 fn same_sender_address(cached: &str, remote: &str) -> bool {
     address_parts(cached)
         .zip(address_parts(remote))
@@ -1656,8 +1662,28 @@ fn apply_page(
              VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(remote_key) DO NOTHING")?;
         let mut attachment =
             tx.prepare("INSERT INTO message_attachment_status(message_id,present) VALUES(?,1)")?;
+        let mut cached_sender = tx.prepare(
+            "SELECT sender FROM messages WHERE remote_key=? AND account_id=?
+             AND demo=0 AND draft_key IS NULL AND folder<>'drafts'",
+        )?;
+        let mut update_sender = tx.prepare(
+            "UPDATE messages SET sender=? WHERE remote_key=? AND account_id=? AND sender=?",
+        )?;
         for message in batch.messages {
             if blocked.contains(&message.id) {
+                continue;
+            }
+            let account_id = expected.account.account_id;
+            let key = format!("{account_id}:graph:{}", message.id);
+            let cached: Option<String> = cached_sender
+                .query_row(params![key, account_id], |r| r.get(0))
+                .optional()?;
+            if let Some(cached) = cached {
+                // A delta item for an existing row may supply a missing name, not
+                // replace locally cached message state or provider action intent.
+                if let Some(sender) = enrich_sender(&cached, message.from.as_ref()) {
+                    update_sender.execute(params![sender, key, account_id, cached])?;
+                }
                 continue;
             }
             let id = last_id.checked_add(1).ok_or(SyncError::Workspace)?;
@@ -1665,8 +1691,8 @@ fn apply_page(
             let flagged = matches!(message.flag.flag_status, FlagStatus::Flagged);
             let count = insert.execute(params![
                 id,
-                expected.account.account_id,
-                format!("{}:graph:{}", expected.account.account_id, message.id),
+                account_id,
+                key,
                 expected.folder.placement(),
                 expected.folder.local_id,
                 sender.as_ref(),
@@ -1792,6 +1818,73 @@ mod tests {
         );
         assert_eq!(cached("1:graph:text"), ("Plain <text>".into(), None));
         assert!(PREFER.contains(r#"outlook.body-content-type="html""#));
+    }
+
+    #[test]
+    fn corpus_sized_html_round_trips_unchanged_through_ingest_and_hydration() {
+        let html = format!("<p>{}tail</p>", "x".repeat(605_590 - 11));
+        assert_eq!(html.len(), 605_590);
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("fixture.db");
+        let mut db = Connection::open(&path).unwrap();
+        hydrate_fixture(&db);
+        prepare_delta(&db).unwrap();
+        let folder = Selection::Inbox(1);
+        let route = format!("{GRAPH}/v1.0/me/mailFolders/cached-inbox/messages/delta");
+        let delta = format!("{route}?$deltatoken=last-good");
+        let mut rich = message("large-html");
+        rich["body"] = json!({"contentType": "html", "content": html});
+        let report = fixture_delta(
+            &mut db,
+            folder,
+            |_| {},
+            Ok(json!({"value": [rich], "@odata.deltaLink": delta})),
+        )
+        .unwrap();
+        assert_eq!(report.inserted, 1);
+
+        // A legal message count can still exceed the aggregate response cap.
+        let oversized: Vec<_> = (0..14)
+            .map(|i| {
+                let mut item = rich.clone();
+                item["id"] = json!(format!("oversized-{i}"));
+                item
+            })
+            .collect();
+        let response = json!({"value": oversized, "@odata.deltaLink": format!("{route}?$deltatoken=oversized")});
+        assert_eq!(
+            fixture_delta(
+                &mut db,
+                folder,
+                |url| assert_eq!(url.as_str(), delta),
+                Ok(response)
+            ),
+            Err(SyncError::InvalidPage)
+        );
+        let (count, checkpoint): (u32, String) = db.query_row(
+            "SELECT (SELECT count(*) FROM messages), url FROM native_outlook_delta WHERE account_id=1",
+            [], |r| Ok((r.get(0)?, r.get(1)?)),
+        ).unwrap();
+        assert_eq!((count, checkpoint), (3, delta));
+        assert_eq!(
+            hydrate_message(&mut db, 7, fixture_authorization, |_, _| {
+                Ok(hydrated_response("msg/+==", "html", &html))
+            })
+            .unwrap()
+            .as_deref(),
+            Some(html.as_str())
+        );
+        let reader = inkwell_tauri::Workspace::open(&path).unwrap();
+        for id in [7, 9] {
+            assert_eq!(
+                reader.message(id).unwrap().html_body.as_deref(),
+                Some(html.as_str())
+            );
+            assert_eq!(hydrate_outlook_html(&path, id), Ok(Some(html.clone())));
+            assert!(!reader.message(id).unwrap().allow_remote_images);
+            inkwell_tauri::Workspace::set_remote_images(&path, id, &html, true).unwrap();
+            assert!(reader.message(id).unwrap().allow_remote_images);
+        }
     }
 
     fn hydrate_fixture(db: &Connection) {
@@ -2605,6 +2698,110 @@ mod tests {
                 response.map(|body| body.to_string().into_bytes()),
             ))
         })
+    }
+
+    #[test]
+    fn incremental_delta_only_enriches_matching_bare_cached_senders() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("fixture.db");
+        let mut db = Connection::open(&path).unwrap();
+        schema(&db);
+        prepare_delta(&db).unwrap();
+        let folder = Selection::Inbox(1);
+        let delta =
+            format!("{GRAPH}/v1.0/me/mailFolders/cached-inbox/messages/delta?$deltatoken=next");
+        let cases = [
+            (
+                "match",
+                "Alice@EXAMPLE.test",
+                "alice@example.test",
+                "Alice, Example",
+                true,
+            ),
+            (
+                "mismatch",
+                "Alice@EXAMPLE.test",
+                "other@example.test",
+                "Other",
+                false,
+            ),
+            (
+                "named",
+                "Saved Name <Alice@EXAMPLE.test>",
+                "alice@example.test",
+                "Alice",
+                false,
+            ),
+            (
+                "invalid",
+                "Alice@EXAMPLE.test",
+                "alice@example.test",
+                "Bad <Name>",
+                false,
+            ),
+            (
+                "address-only",
+                "Alice@EXAMPLE.test",
+                "alice@example.test",
+                "alice@example.test",
+                false,
+            ),
+            (
+                "blocked",
+                "Alice@EXAMPLE.test",
+                "alice@example.test",
+                "Alice",
+                false,
+            ),
+        ];
+        let mut changes = Vec::new();
+        for (id, (key, cached, address, name, _)) in (1_i64..).zip(&cases) {
+            db.execute(
+                "INSERT INTO messages(id,account_id,remote_key,folder,remote_folder_id,sender,recipient,cc,bcc,subject,body,html_body,date,unread,starred,flagged,tags,local_folder_override)
+                 VALUES(?,1,?,'trash',9,?,'recipient','cc','bcc','Local subject','Local body','Local HTML','local date',0,1,0,'[1]',1)",
+                params![id, format!("1:graph:{key}"), cached],
+            ).unwrap();
+            let mut graph = message(key);
+            graph["from"] = json!({"emailAddress": {"address": address, "name": name}});
+            changes.push(graph);
+        }
+        db.execute_batch(r#"
+            INSERT INTO provider_jobs VALUES(1,1,'mail',6,'move','{"remote_id":"blocked"}','pending');
+        "#).unwrap();
+        fixture_delta(
+            &mut db,
+            folder,
+            |_| {},
+            Ok(json!({"value": [], "@odata.deltaLink": delta})),
+        )
+        .unwrap();
+        let report = fixture_delta(
+            &mut db,
+            folder,
+            |url| assert_eq!(url.as_str(), delta),
+            Ok(json!({"value": changes, "@odata.deltaLink": delta})),
+        )
+        .unwrap();
+        assert_eq!(report.inserted, 0);
+        drop(db);
+        let reader = inkwell_tauri::Workspace::open(&path).unwrap();
+        let db = writer(&path).unwrap();
+        for (id, (key, original, _, _, enriched)) in (1_i64..).zip(cases) {
+            let expected = if enriched {
+                "\"Alice, Example\" <Alice@EXAMPLE.test>"
+            } else {
+                original
+            };
+            assert_eq!(reader.message(id).unwrap().sender, expected);
+            assert!(db.query_row(
+                "SELECT sender=? AND sender_key='alice@example.test' AND domain_key='example.test' AND subject_key='local subject'
+                 AND folder='trash' AND remote_folder_id=9 AND local_folder_override=1 AND recipient='recipient' AND cc='cc' AND bcc='bcc'
+                 AND subject='Local subject' AND body='Local body' AND html_body='Local HTML' AND date='local date'
+                 AND unread=0 AND starred=1 AND flagged=0 AND tags='[1]' FROM messages WHERE remote_key=?",
+                params![expected, format!("1:graph:{key}")], |r| r.get::<_, bool>(0),
+            ).unwrap(), "unexpected update for {key}");
+        }
+        assert!(db.query_row("SELECT (SELECT count(*) FROM messages)=6 AND NOT EXISTS (SELECT 1 FROM message_attachment_status) AND EXISTS (SELECT 1 FROM provider_jobs WHERE id=1 AND state='pending')", [], |r| r.get::<_, bool>(0)).unwrap());
     }
 
     #[test]

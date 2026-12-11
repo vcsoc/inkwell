@@ -33,12 +33,12 @@ const path = require('node:path');
         if (name === 'draft_clipboard') { if (args?.text) window.copied = args.text; return 'Clipboard fixture'; }
         if (name === 'translate_draft') return 'Texte de test';
         if (name === 'delete_plain_draft') { window.deletedDraft = args.expected; return; }
-        if (name === 'apply_outlook_mail') { window.readFixture = args.action; await new Promise(resolve => { window.completeRead = resolve; }); return { items: [{ status: 'synchronized' }] }; }
+        if (name === 'apply_outlook_mail') { if (args.action.action === 'set_read') { window.readFixture = args.action; await new Promise(resolve => { window.completeRead = resolve; }); } else { window.quickFixture = args.action; } return { items: [{ status: 'synchronized' }] }; }
         if (name === 'load_outlook_html') { window.hydratedMessage = args.id; return '<p><strong>Restored formatted message</strong></p><img src="https://images.example.test/2.gif">'; }
         if (name === 'message') return {
-          subject: args.id === 1 ? 'Fixture message' : 'Second message', sender: 'Fixture Sender <sender@example.test>',
+          subject: args.id === 1 ? 'Fixture message' : args.id === 2 ? 'Second message' : 'Plain fixture', sender: 'Fixture Sender <sender@example.test>',
           recipient: 'you@example.test', date: '2026-01-01', body: args.id === 2 ? '[Merchant]<https://na01.safelinks.protection.outlook.com/?url=https%3A%2F%2Fmerchant.example.test%2F&token=' + 'x'.repeat(240) + '>' : 'Fixture notes',
-          html_body: args.id === 2 ? null : `<p><strong>Formatted fixture</strong><img src="https://images.example.test/${args.id}.gif" alt="Fixture image"
+          html_body: args.id !== 1 ? null : `<p><strong>Formatted fixture</strong><img src="https://images.example.test/${args.id}.gif" alt="Fixture image"
             srcset="https://images.example.test/blocked-srcset.gif 2x" style="background:url(https://images.example.test/blocked-style.gif)"></p>
             <img src="http://images.example.test/blocked-http.gif"><iframe src="https://images.example.test/blocked-frame"></iframe>
             <form><input autofocus></form><a href="https://images.example.test/blocked-link">Link label</a>`,
@@ -59,7 +59,7 @@ const path = require('node:path');
         if (name === 'delete_contact') { contacts = []; return; }
         if (name === 'folders') return [{ key: 'inbox', label: 'Inbox' }];
         if (name === 'workspace_results') return { contacts: [{ title: 'Contact result', detail: 'fixture@example.test', target: '1' }], events: [{ title: 'Calendar result', detail: 'Library', target: '2026-01-03' }], folders: [{ title: 'Inbox folder', detail: '', target: 'inbox' }] };
-        if (name === 'messages') { window.searchFixture = args; return { rows: [{ id: 1, subject: 'Fixture message', sender: 'sender@example.test', date: '2026-01-01', unread: true, outlook_account: 'you@example.test' }, { id: 2, subject: 'Second message', sender: 'sender@example.test', date: '2026-01-01', unread: true, outlook_account: 'you@example.test' }], more: false }; }
+        if (name === 'messages') { window.searchFixture = args; return { rows: [{ id: 1, subject: 'Fixture message', sender: 'Fixture Sender <sender@example.test>', date: '2026-01-01', has_attachments: true, unread: true, outlook_account: 'you@example.test' }, { id: 2, subject: 'Second message', sender: 'sender@example.test', date: '2026-01-01', unread: true, outlook_account: 'you@example.test' }, { id: 3, subject: 'Plain fixture', sender: 'test@example.test', date: '2026-01-01' }], more: false }; }
         if (name === 'export_theme') { window.exportFixture = args; return true; }
         return [];
       } } };
@@ -330,6 +330,22 @@ const path = require('node:path');
     await loadImages.waitFor();
     assert.equal(await messageImage.count(), 0);
     assert.ok(requested.every(({ path, referrer }) => path === '/1.gif' && referrer === undefined));
+    const firstCard = page.locator('.mail-card').filter({ hasText: 'Fixture message' });
+    await firstCard.getByRole('img', { name: 'Has attachments' }).waitFor();
+    await firstCard.getByRole('button', { name: 'Flag email' }).click();
+    await page.waitForFunction(() => window.quickFixture?.action === 'set_flagged' && window.quickFixture.flagged);
+    await page.getByLabel('Mail from date').fill('2026-01-01');
+    await page.getByLabel('Mail to date').fill('2026-01-31');
+    await button('Clear from date').click();
+    assert.equal(await page.getByLabel('Mail from date').inputValue(), '');
+    assert.equal(await page.getByLabel('Mail to date').inputValue(), '2026-01-31');
+    await button('Clear to date').click();
+    await openMail('Plain fixture');
+    await button('Show formatted email').click();
+    await page.getByText('Original HTML unavailable. Showing a formatted copy of the text.').waitFor();
+    assert.equal(await page.locator('.message-formatted').isVisible(), true);
+    await button('Load remote content').click();
+    await page.getByText('No supported remote images are available for this message.').waitFor();
     assert.deepEqual(errors, []);
     console.log('Desktop UI smoke passed: Theme Studio, People, search, drafts, Calendar, and per-message remote image controls.');
   } finally {

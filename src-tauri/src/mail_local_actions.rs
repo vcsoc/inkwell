@@ -34,6 +34,14 @@ pub enum LocalMailAction {
         ids: Vec<i64>,
         starred: bool,
     },
+    SetFlagged {
+        ids: Vec<i64>,
+        flagged: bool,
+    },
+    SetPinned {
+        ids: Vec<i64>,
+        pinned: bool,
+    },
     SetTag {
         ids: Vec<i64>,
         tag_id: i64,
@@ -315,18 +323,57 @@ fn plan(db: &Connection, action: &LocalMailAction) -> Result<Vec<Write>> {
     use LocalMailAction::*;
     let mut out = Vec::new();
     match action {
-        SetRead { ids, read } | SetStarred { ids, starred: read } => {
-            let (column, sql) = if matches!(action, SetRead { .. }) {
-                ("unread", "UPDATE main.messages SET unread=?1 WHERE id=?2")
-            } else {
-                ("starred", "UPDATE main.messages SET starred=?1 WHERE id=?2")
+        SetRead { ids, read: value }
+        | SetStarred {
+            ids,
+            starred: value,
+        }
+        | SetFlagged {
+            ids,
+            flagged: value,
+        } => {
+            let (column, sql, desired) = match action {
+                SetRead { .. } => (
+                    "unread",
+                    "UPDATE main.messages SET unread=?1 WHERE id=?2",
+                    !*value,
+                ),
+                SetStarred { .. } => (
+                    "starred",
+                    "UPDATE main.messages SET starred=?1 WHERE id=?2",
+                    *value,
+                ),
+                SetFlagged { .. } => (
+                    "flagged",
+                    "UPDATE main.messages SET flagged=?1 WHERE id=?2",
+                    *value,
+                ),
+                _ => unreachable!(),
             };
-            let desired = i64::from(if column == "unread" { !*read } else { *read });
+            let desired = i64::from(desired);
             let mut stmt =
                 db.prepare(&format!("SELECT {column} FROM main.messages WHERE id=?1"))?;
             for message in local_messages(db, ids)? {
                 if stmt.query_row([message.id], |r| r.get::<_, i64>(0))? != desired {
                     out.push(Write::one(sql, vec![desired.into(), message.id.into()]));
+                }
+            }
+        }
+        SetPinned { ids, pinned } => {
+            let messages = local_messages(db, ids)?;
+            crate::ensure_message_pin_status(db)?;
+            for message in messages {
+                let current = exists(
+                    db,
+                    "SELECT EXISTS(SELECT 1 FROM main.message_pin_status WHERE message_id=?1 AND pinned=1)",
+                    [message.id],
+                )?;
+                if current != *pinned {
+                    out.push(Write::one(
+                        "INSERT INTO main.message_pin_status(message_id,pinned) VALUES (?1,?2)
+                         ON CONFLICT(message_id) DO UPDATE SET pinned=excluded.pinned",
+                        vec![message.id.into(), i64::from(*pinned).into()],
+                    ));
                 }
             }
         }
@@ -496,6 +543,7 @@ mod tests {
              CREATE TABLE local_folders(id INTEGER PRIMARY KEY AUTOINCREMENT,name TEXT,parent TEXT,position INTEGER);
              CREATE TABLE messages(id INTEGER PRIMARY KEY,folder TEXT NOT NULL DEFAULT 'inbox',
                 unread INTEGER NOT NULL DEFAULT 1,starred INTEGER NOT NULL DEFAULT 0,
+                flagged INTEGER NOT NULL DEFAULT 0,
                 tags TEXT NOT NULL DEFAULT '[]',account_id INTEGER,remote_key TEXT,remote_folder_id INTEGER,
                 local_destination_id INTEGER,restore_destination_id INTEGER,local_folder_override INTEGER DEFAULT 0,
                 restore_folder TEXT NOT NULL DEFAULT 'inbox',sender TEXT,subject TEXT,body TEXT);
@@ -508,6 +556,72 @@ mod tests {
              INSERT INTO messages(id) VALUES (1),(2);
              INSERT INTO tag_catalog VALUES(1,'Work','work');",
         ).unwrap();
+    }
+
+    #[test]
+    fn flag_favorite_and_pin_are_independent_and_reject_connected_selections() {
+        let mut db = workspace();
+        db.0.execute(
+            "UPDATE messages SET account_id=5,remote_key='5:graph:remote' WHERE id=2",
+            [],
+        )
+        .unwrap();
+        let annotation = |action: &str, field: &str, ids: &[i64], enabled| {
+            let mut payload = serde_json::json!({"action":action,"ids":ids});
+            payload[field] = serde_json::Value::Bool(enabled);
+            serde_json::from_value::<LocalMailAction>(payload).unwrap()
+        };
+        for (action, field) in [("set_flagged", "flagged"), ("set_pinned", "pinned")] {
+            let mixed = annotation(action, field, &[1, 2], true);
+            assert!(!db.local_mail_capability(&mixed).allowed);
+            assert!(db.apply_local_mail(&mixed).is_err());
+        }
+        assert!(
+            !exists(
+                &db.0,
+                "SELECT EXISTS(SELECT 1 FROM main.sqlite_schema WHERE name='message_pin_status')",
+                []
+            )
+            .unwrap()
+        );
+        let pin = annotation("set_pinned", "pinned", &[1], true);
+        assert!(db.local_mail_capability(&pin).allowed);
+        assert!(
+            !exists(
+                &db.0,
+                "SELECT EXISTS(SELECT 1 FROM main.sqlite_schema WHERE name='message_pin_status')",
+                []
+            )
+            .unwrap()
+        );
+        assert_eq!(db.apply_local_mail(&pin).unwrap().changed, 1);
+        assert_eq!(db.apply_local_mail(&pin).unwrap().changed, 0);
+        assert_eq!(
+            db.apply_local_mail(&annotation("set_flagged", "flagged", &[1], true))
+                .unwrap()
+                .changed,
+            1
+        );
+        assert_eq!(
+            text(
+                &db,
+                "SELECT m.flagged||':'||m.starred||':'||p.pinned FROM messages m JOIN message_pin_status p ON p.message_id=m.id WHERE m.id=1"
+            ),
+            "1:0:1"
+        );
+        assert_eq!(
+            db.apply_local_mail(&annotation("set_pinned", "pinned", &[1], false))
+                .unwrap()
+                .changed,
+            1
+        );
+        assert_eq!(
+            text(
+                &db,
+                "SELECT m.flagged||':'||m.starred||':'||p.pinned FROM messages m JOIN message_pin_status p ON p.message_id=m.id WHERE m.id=1"
+            ),
+            "1:0:0"
+        );
     }
 
     #[test]

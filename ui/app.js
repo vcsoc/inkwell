@@ -292,22 +292,40 @@ function mailRow(data) {
   const row = element('button', null, 'mail-row');
   row.type = 'button';
   if (data.unread) row.classList.add('unread');
-  const sender = element('span', data.sender || '(Unknown sender)', 'sender');
+  const sender = senderLabel(data.sender, 'sender');
   const date = element('time', formatDate(data.date), 'date');
   const subject = element('span', data.subject || '(No subject)', 'subject');
-  if (data.has_attachments === true) {
-    const clip = element('span', ' 📎', 'date');
-    clip.title = 'Has attachments';
-    clip.setAttribute('aria-label', 'Has attachments');
-    subject.append(clip);
-  }
-  if (data.starred) subject.append(element('span', ' [Starred]', 'date'));
+
   row.append(sender, date, subject);
   row.dataset.messageId = String(data.id);
   messageRows.set(row, data);
   row.onclick = () => openMessage(data.id, row);
   mailMenus?.bindMessage(row, data, () => messageActions(data, row));
-  return row;
+  const card = element('div', null, 'mail-card');
+  const actions = element('div', null, 'mail-row-actions');
+  actions.setAttribute('role', 'group');
+  actions.setAttribute('aria-label', 'Message quick actions');
+  const supported = data.local || Boolean(data.outlook_account);
+  function quick(label, glyph, onClick, pressed) {
+    const control = readerAction(label, glyph, onClick);
+    control.disabled = !supported;
+    if (!supported) control.title += ' (mailbox does not support changes here)';
+    if (pressed != null) control.setAttribute('aria-pressed', String(Boolean(pressed)));
+    actions.append(control);
+  }
+  quick(data.pinned ? 'Unpin email' : 'Pin email', 'pin', () => messageActions(data, row).pin?.(), Boolean(data.pinned));
+  quick(data.flagged ? 'Clear flag' : 'Flag email', 'flag', () => messageActions(data, row).flag?.(), Boolean(data.flagged));
+  const attachment = element('span', null, 'mail-attachment');
+  attachment.dataset.present = String(data.has_attachments === true);
+  attachment.title = data.has_attachments === true ? 'Has attachments' : data.has_attachments === false ? 'No attachments' : 'Attachment status unknown';
+  attachment.setAttribute('role', 'img');
+  attachment.setAttribute('aria-label', attachment.title);
+  attachment.append(lineIcon(readerIcons.paperclip, 'action-icon'));
+  actions.append(attachment);
+  quick(data.starred ? 'Remove favorite' : 'Favorite email', 'star', () => messageActions(data, row).star?.(), Boolean(data.starred));
+  quick('Archive email', 'archive', () => messageActions(data, row).archive?.());
+  card.append(row, actions);
+  return card;
 }
 function item(title, detail) {
   const row = element('article', null, 'record');
@@ -403,12 +421,23 @@ function senderIdentity(value) {
   const name = named?.[1].replace(/^"(.*)"$/, '$1').trim();
   return { email: /^[^\s<>@]+@[^\s<>@]+\.[^\s<>@]+$/.test(email) ? email : '', name: name && name.toLowerCase() !== email.toLowerCase() ? name : '', source };
 }
+function senderLabel(value, className) {
+  const person = senderIdentity(value);
+  const sender = element('span', null, className);
+  if (!person.email) sender.textContent = person.source || 'Unknown sender';
+  else {
+    const [mailbox, domain] = person.email.split('@');
+    const guessed = /^(no[._-]?reply|do[._-]?not[._-]?reply|newsletter|info|hello|support|marketing|offers)$/i.test(mailbox)
+      ? domain : mailbox.replace(/[._-]+/g, ' ');
+    const fallback = guessed ? guessed.slice(0, 1).toUpperCase() + guessed.slice(1) : 'Unnamed sender';
+    sender.append(element('strong', person.name || fallback), document.createTextNode(` (${person.email})`));
+    if (!person.name) sender.title = 'Name inferred from sender address';
+  }
+  return sender;
+}
 function senderHeader(message) {
-  const person = senderIdentity(message.sender);
   const line = element('div', null, 'metadata reader-byline');
-  const sender = element('span', null, 'reader-sender');
-  if (person.name && person.email) sender.append(element('strong', person.name), document.createTextNode(` (${person.email})`));
-  else sender.textContent = person.source || 'Unknown sender';
+  const sender = senderLabel(message.sender, 'reader-sender');
   if (message.recipient) sender.append(document.createTextNode(` to ${message.recipient}`));
   const date = element('time', formatDate(message.date));
   if (message.date) date.dateTime = message.date;
@@ -599,6 +628,8 @@ function messageActions(data, row) {
     markRead: connected ? outlook('set_read', { read: true }) : data.local ? update('set_read', { read: true }) : null,
     markUnread: connected ? outlook('set_read', { read: false }) : data.local ? update('set_read', { read: false }) : null,
     star: connected ? outlook('set_starred', { starred: !data.starred }) : data.local ? update('set_starred', { starred: !data.starred }) : null,
+    pin: connected ? outlook('set_pinned', { pinned: !data.pinned }) : data.local ? update('set_pinned', { pinned: !data.pinned }) : null,
+    flag: connected ? outlook('set_flagged', { flagged: !data.flagged }) : data.local ? update('set_flagged', { flagged: !data.flagged }) : null,
     archive: connected ? outlook('archive') : data.local ? update('move', { folder: 'archive' }) : null,
     junk: connected ? outlook('junk') : null,
     delete: connected ? (data.in_trash ? async () => {
@@ -617,6 +648,11 @@ function messageActions(data, row) {
   };
 }
 const readerIcons = {
+  pin: 'M9 3h6l-1 5 4 4v2H6v-2l4-4zM12 14v7',
+  flag: 'M5 21V4m0 1c5-4 9 4 14 0v10c-5 4-9-4-14 0',
+  paperclip: 'M8 12l6-6a3 3 0 0 1 4 4l-8 8a4 4 0 0 1-6-6l8-8m-3 9 6-6',
+  star: 'm12 3 2.8 5.7 6.2.9-4.5 4.4 1 6.2-5.5-3-5.5 3 1-6.2L3 9.6l6.2-.9z',
+  archive: 'M3 4h18v4H3zM5 8v12h14V8m-9 4h4',
   copy: 'M8 8h12v12H8zM16 8V4H4v12h4',
   reply: 'M10 8V4l-7 7 7 7v-4c5 0 8 1 11 5-1-7-4-11-11-11z',
   forward: 'M14 8V4l7 7-7 7v-4c-5 0-8 1-11 5 1-7 4-11 11-11z',
@@ -782,7 +818,9 @@ const sortGlyph = (oldest = false) => `M5 5h10M5 10h7M5 15h4${oldest ? 'm8 5V10m
 for (const [id, path] of Object.entries({
   'submit-search': 'M16 16l5 5M18 10a8 8 0 1 1-16 0 8 8 0 0 1 16 0z',
   'mail-sort': sortGlyph(),
-  'clear-mail-filters': 'M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13m-8 4v5m4-5v5',
+  'clear-mail-filters': navPaths.trash,
+  'clear-from': navPaths.trash,
+  'clear-to': navPaths.trash,
   'new-draft': 'M12 5H5v15h15v-7M10 15l1-4 8-8 3 3-8 8z',
   'sync-inbox': 'M20 10a8 8 0 0 0-14-4L3 9m0-5v5h5m-4 5a8 8 0 0 0 14 4l3-3m0 5v-5h-5',
   refresh: 'M20 11a8 8 0 1 0-1.8 6M20 5v6h-6',
@@ -941,6 +979,13 @@ function applyMailFilters() {
   state.offset = 0;
   clearReader();
   if (['mail', 'search'].includes(state.view)) void load();
+}
+for (const name of ['from', 'to']) {
+  $(`clear-${name}`).onclick = () => {
+    const field = $('mail-filters').elements[name];
+    if (field.value) { field.value = ''; applyMailFilters(); }
+    field.focus();
+  };
 }
 $('mail-filters').onchange = applyMailFilters;
 $('mail-filters').onreset = () => setTimeout(applyMailFilters, 0);
