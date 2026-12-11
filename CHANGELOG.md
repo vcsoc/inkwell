@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.0-alpha.14
+
+- Added a formatted email view and a plain-text switch to the reader toolbar. Remote HTTPS images start blocked; load or block them for an individual email and Inkwell remembers the choice on reopening.
+
 ## 0.2.0-alpha.13
 
 - Animated the gradient on the actual wordmark text while sync is active, with a subtle idle tint and reduced-motion support.

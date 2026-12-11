@@ -209,12 +209,15 @@ async function openMessage(id, row) {
   try {
     const message = await invoke('message', { id });
     if (ticket !== state.reader) return;
+    const body = element('div', message.body, 'message-body');
     $('reader').replaceChildren(back, element('h2', message.subject || '(No subject)'),
       element('p', `${message.sender} to ${message.recipient}`, 'metadata'),
-      element('time', formatDate(message.date), 'metadata'), element('div', message.body, 'message-body'));
+      element('time', formatDate(message.date), 'metadata'), body);
     const draftFolder = (message.folder || state.folder) === 'drafts';
     if (!draftFolder) {
-      const controls = element('div', null, 'theme-actions');
+      const controls = element('div', null, 'theme-actions reader-actions');
+      controls.setAttribute('role', 'group');
+      controls.setAttribute('aria-label', 'Email actions');
       const quoted = (message.body || '').split('\n').map((line) => `> ${line}`).join('\n');
       controls.append(action('Reply as draft', () => window.InkwellDrafts.show(null, {
         recipient: message.sender, subject: /^re:/i.test(message.subject) ? message.subject : `Re: ${message.subject}`,
@@ -228,6 +231,9 @@ async function openMessage(id, row) {
         notes: [`From: ${message.sender}`, `Received: ${formatDate(message.date)}`, '', message.body].join('\n').slice(0, 10000),
       })));
       $('reader').prepend(controls);
+      window.InkwellMailPreview.mount(message, body, controls,
+        (allow) => invoke('set_remote_images', { id, html: message.html_body, allow }),
+        () => ticket === state.reader);
     }
     if (draftFolder) {
       const draft = await invoke('plain_draft', { id });

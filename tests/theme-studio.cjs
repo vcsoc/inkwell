@@ -7,13 +7,13 @@ const path = require('node:path');
 
 (async () => {
   const files = { '/': ['index.html', 'text/html'], '/style.css': ['style.css', 'text/css'], '/calendar-workspace.css': ['calendar-workspace.css', 'text/css'],
-    '/waypoint.css': ['waypoint.css', 'text/css'], '/app.js': ['app.js', 'text/javascript'],
+    '/waypoint.css': ['waypoint.css', 'text/css'], '/app.js': ['app.js', 'text/javascript'], '/mail-preview.js': ['mail-preview.js', 'text/javascript'],
     '/theme-files.js': ['theme-files.js', 'text/javascript'], '/theme.js': ['theme.js', 'text/javascript'], '/drafts.js': ['drafts.js', 'text/javascript'], '/calendar.js': ['calendar.js', 'text/javascript'] };
   const server = http.createServer(async (request, response) => {
     const item = files[request.url];
     if (!item) { response.writeHead(404).end(); return; }
     response.setHeader('Content-Type', item[1]);
-    response.setHeader('Content-Security-Policy', "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data: blob:");
+    response.setHeader('Content-Security-Policy', require('../src-tauri/tauri.conf.json').app.security.csp);
     response.end(await fs.readFile(path.resolve(__dirname, '../ui', item[0])));
   });
   await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
@@ -33,7 +33,20 @@ const path = require('node:path');
         if (name === 'draft_clipboard') return 'Clipboard fixture';
         if (name === 'translate_draft') return 'Texte de test';
         if (name === 'delete_plain_draft') { window.deletedDraft = args.expected; return; }
-        if (name === 'message') return { subject: 'Fixture message', sender: 'sender@example.test', recipient: 'you@example.test', date: '2026-01-01', body: 'Fixture notes' };
+        if (name === 'message') return {
+          subject: args.id === 1 ? 'Fixture message' : 'Second message', sender: 'sender@example.test',
+          recipient: 'you@example.test', date: '2026-01-01', body: 'Fixture notes',
+          html_body: `<p><strong>Formatted fixture</strong><img src="https://images.example.test/${args.id}.gif" alt="Fixture image"
+            srcset="https://images.example.test/blocked-srcset.gif 2x" style="background:url(https://images.example.test/blocked-style.gif)"></p>
+            <img src="http://images.example.test/blocked-http.gif"><iframe src="https://images.example.test/blocked-frame"></iframe>
+            <form><input autofocus></form><a href="https://images.example.test/blocked-link">Link label</a>`,
+          allow_remote_images: localStorage.getItem('fixture-images-' + args.id) === 'true',
+        };
+        if (name === 'set_remote_images') {
+          if (window.failImageSave) throw 'Could not save image choice.';
+          localStorage.setItem('fixture-images-' + args.id, String(args.allow));
+          return;
+        }
         if (name === 'events') return events;
         if (name === 'export_calendar') return true;
         if (name === 'save_local_event') { events = [{ id: 1, editable: true, ...args.fields }]; return 1; }
@@ -44,7 +57,7 @@ const path = require('node:path');
         if (name === 'delete_contact') { contacts = []; return; }
         if (name === 'folders') return [{ key: 'inbox', label: 'Inbox' }];
         if (name === 'workspace_results') return { contacts: [{ title: 'Contact result', detail: 'fixture@example.test', target: '1' }], events: [{ title: 'Calendar result', detail: 'Library', target: '2026-01-03' }], folders: [{ title: 'Inbox folder', detail: '', target: 'inbox' }] };
-        if (name === 'messages') { window.searchFixture = args; return { rows: [{ id: 1, subject: 'Fixture message', sender: 'sender@example.test', date: '2026-01-01' }], more: false }; }
+        if (name === 'messages') { window.searchFixture = args; return { rows: [{ id: 1, subject: 'Fixture message', sender: 'sender@example.test', date: '2026-01-01' }, { id: 2, subject: 'Second message', sender: 'sender@example.test', date: '2026-01-01' }], more: false }; }
         if (name === 'export_theme') { window.exportFixture = args; return true; }
         return [];
       } } };
@@ -230,8 +243,49 @@ const path = require('node:path');
     await button('Edit event').click();
     await button('Delete event').click();
     await eventChip().waitFor({ state: 'detached' });
+    const requested = [];
+    await page.route('**://images.example.test/**', async (route) => {
+      requested.push({ path: new URL(route.request().url()).pathname, referrer: route.request().headers().referer });
+      await route.fulfill({ contentType: 'image/gif', body: Buffer.from('R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7', 'base64') });
+    });
+    const openMail = (subject) => page.locator('.mail-row').filter({ hasText: subject }).click();
+    const loadImages = button('Load remote content');
+    const blockImages = button('Block remote content');
+    const messageImage = page.locator('.message-formatted img');
+    await button('Mail').click();
+    await openMail('Fixture message');
+    await loadImages.waitFor();
+    assert.equal(await page.locator('.message-formatted strong').textContent(), 'Formatted fixture');
+    assert.equal(await page.locator('.message-formatted :is(a, iframe, form, [style], [srcset])').count(), 0);
+    assert.equal(await messageImage.count(), 0);
+    await button('Show plain text').click();
+    assert.equal(await page.getByText('Fixture notes', { exact: true }).isVisible(), true);
+    await button('Show formatted email').click();
+    await page.evaluate(() => { window.failImageSave = true; });
+    await loadImages.click();
+    await page.getByRole('status').filter({ hasText: 'Could not save image choice.' }).waitFor();
+    assert.deepEqual(requested, []);
+    await page.evaluate(() => { window.failImageSave = false; });
+    await loadImages.click();
+    await page.waitForFunction(() => document.querySelector('.message-formatted img')?.naturalWidth === 1);
+    assert.deepEqual(requested, [{ path: '/1.gif', referrer: undefined }]);
+    await openMail('Second message');
+    await loadImages.waitFor();
+    assert.equal(await messageImage.count(), 0);
+    await page.reload();
+    await openMail('Fixture message');
+    await blockImages.waitFor();
+    await page.waitForFunction(() => document.querySelector('.message-formatted img')?.naturalWidth === 1);
+    await blockImages.click();
+    await loadImages.waitFor();
+    assert.equal(await messageImage.count(), 0);
+    await page.reload();
+    await openMail('Fixture message');
+    await loadImages.waitFor();
+    assert.equal(await messageImage.count(), 0);
+    assert.ok(requested.every(({ path, referrer }) => path === '/1.gif' && referrer === undefined));
     assert.deepEqual(errors, []);
-    console.log('Theme Studio smoke passed: exact default/dark tokens, preview/revert, legacy YAML, save/relaunch, export payload, library, narrow viewport, People, search scopes, draft autosave, and calendar create/edit/delete.');
+    console.log('Desktop UI smoke passed: Theme Studio, People, search, drafts, Calendar, and per-message remote image controls.');
   } finally {
     await browser?.close();
     server.close();

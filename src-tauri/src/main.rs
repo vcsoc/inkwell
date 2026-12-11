@@ -52,6 +52,19 @@ async fn message(id: i64) -> Result<Message, String> {
     read(move |workspace| workspace.message(id)).await
 }
 #[tauri::command]
+async fn set_remote_images(id: i64, html: String, allow: bool) -> Result<(), String> {
+    if html.len() > 2_000_000 {
+        return Err("This email is too large for a formatted preview.".into());
+    }
+    tauri::async_runtime::spawn_blocking(move || {
+        let path = workspace_database().ok_or(StoreError::Missing)?;
+        Workspace::set_remote_images(&path, id, &html, allow)
+    })
+    .await
+    .map_err(|_| "Could not update image permissions.".to_owned())?
+    .map_err(|error| error.to_string())
+}
+#[tauri::command]
 async fn contacts() -> Result<Vec<Contact>, String> {
     read(Workspace::contacts).await
 }
@@ -349,6 +362,7 @@ fn main() {
             messages,
             workspace_results,
             message,
+            set_remote_images,
             contacts,
             save_contact,
             delete_contact,

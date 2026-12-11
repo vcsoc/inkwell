@@ -23,6 +23,47 @@ fn refuses_missing_and_incompatible_stores_without_creating_or_migrating() {
 }
 
 #[test]
+fn remote_image_permission_is_per_message_persistent_and_revocable() {
+    let dir = tempdir().unwrap();
+    let path = dir.path().join("inkwell.db");
+    let writer = Connection::open(&path).unwrap();
+    writer
+        .execute_batch(
+            "PRAGMA user_version=22;
+         PRAGMA foreign_keys=ON;
+         CREATE TABLE messages(id INTEGER PRIMARY KEY, folder TEXT, sender TEXT, recipient TEXT,
+           subject TEXT, body TEXT, date TEXT, html_body TEXT);
+         INSERT INTO messages VALUES (1,'inbox','A','B','First','Text','','<p>HTML</p>'),
+            (2,'inbox','A','B','Second','Text','','<p>HTML</p>'),
+            (3,'inbox','A','B','Plain','Text','',NULL),
+            (4,'drafts','A','B','Draft','Text','','<p>HTML</p>');",
+        )
+        .unwrap();
+    let html = "<p>HTML</p>";
+    let read = |id| Workspace::open(&path).unwrap().message(id).unwrap();
+    assert_eq!(read(1).html_body.as_deref(), Some(html));
+    assert!(!read(1).allow_remote_images);
+    assert!(!read(2).allow_remote_images);
+    assert!(Workspace::set_remote_images(&path, 1, "stale", true).is_err());
+    assert!(Workspace::set_remote_images(&path, 3, html, true).is_err());
+    assert!(Workspace::set_remote_images(&path, 4, html, true).is_err());
+    assert!(Workspace::set_remote_images(&path, 9, html, true).is_err());
+    Workspace::set_remote_images(&path, 1, html, true).unwrap();
+    assert!(read(1).allow_remote_images);
+    assert!(!read(2).allow_remote_images);
+    Workspace::set_remote_images(&path, 1, html, false).unwrap();
+    assert!(!read(1).allow_remote_images);
+    Workspace::set_remote_images(&path, 1, html, true).unwrap();
+    writer
+        .execute_batch(
+            "DELETE FROM messages WHERE id=1;
+        INSERT INTO messages VALUES (1,'inbox','A','B','Replacement','Text','','<p>HTML</p>');",
+        )
+        .unwrap();
+    assert!(!read(1).allow_remote_images);
+}
+
+#[test]
 fn reads_bookmarked_folders_and_existing_wal_without_mutating_the_store() {
     let dir = tempdir().unwrap();
     let path = dir.path().join("inkwell.db");
@@ -53,6 +94,7 @@ fn reads_bookmarked_folders_and_existing_wal_without_mutating_the_store() {
            (4,'drafts','A','B','Draft','Untouched','2026-01-01',0,0,NULL,NULL,0),
            (5,'remote','A','B','Child copy','Ticket #tag','2026-01-01',0,0,4,NULL,0),
            (6,'local-1','A','B','Local child','Other','2026-01-01',0,0,NULL,NULL,0);
+         ALTER TABLE messages ADD COLUMN html_body TEXT;
          ALTER TABLE messages ADD COLUMN tags TEXT NOT NULL DEFAULT '[]';
          ALTER TABLE messages ADD COLUMN cc TEXT NOT NULL DEFAULT '';
          ALTER TABLE messages ADD COLUMN bcc TEXT NOT NULL DEFAULT '';

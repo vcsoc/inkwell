@@ -175,6 +175,8 @@ pub struct Message {
     pub subject: String,
     pub date: String,
     pub body: String,
+    pub html_body: Option<String>,
+    pub allow_remote_images: bool,
 }
 
 impl Workspace {
@@ -378,8 +380,19 @@ impl Workspace {
     }
 
     pub fn message(&self, id: i64) -> Result<Message> {
+        // Older clients do not need the preview's separate image preference table.
+        let has_preferences: bool = self.0.query_row(
+            "SELECT EXISTS(SELECT 1 FROM main.sqlite_schema WHERE type='table' AND name='preview_remote_images')",
+            [],
+            |r| r.get(0),
+        )?;
+        let allowed = if has_preferences {
+            "EXISTS(SELECT 1 FROM preview_remote_images WHERE message_id=messages.id)"
+        } else {
+            "0"
+        };
         self.0.query_row(
-            "SELECT sender,recipient,subject,date,body,folder FROM messages WHERE id=?",
+            &format!("SELECT sender,recipient,subject,date,body,folder,html_body,{allowed} FROM messages WHERE id=?"),
             [id],
             |r| {
                 Ok(Message {
@@ -389,10 +402,50 @@ impl Workspace {
                     date: r.get(3)?,
                     body: r.get(4)?,
                     folder: r.get(5)?,
+                    html_body: r.get(6)?,
+                    allow_remote_images: r.get(7)?,
                 })
             },
         )
     }
+
+    pub fn set_remote_images(
+        path: &Path,
+        id: i64,
+        html: &str,
+        allow: bool,
+    ) -> std::result::Result<(), StoreError> {
+        let mut workspace = Self::connect(path, true)?;
+        let tx = workspace
+            .0
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let matches: bool = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM messages WHERE id=? AND html_body=? AND html_body<>'' AND folder<>'drafts')",
+            (id, html),
+            |r| r.get(0),
+        )?;
+        if !matches {
+            return Err(StoreError::Invalid(
+                "This email changed. Reopen it before changing image permissions.",
+            ));
+        }
+        tx.execute_batch(
+            "CREATE TABLE IF NOT EXISTS preview_remote_images(
+            message_id INTEGER PRIMARY KEY REFERENCES messages(id) ON DELETE CASCADE
+        )",
+        )?;
+        if allow {
+            tx.execute(
+                "INSERT OR IGNORE INTO preview_remote_images(message_id) VALUES (?)",
+                [id],
+            )?;
+        } else {
+            tx.execute("DELETE FROM preview_remote_images WHERE message_id=?", [id])?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
     fn collect<T>(
         &self,
         sql: &str,

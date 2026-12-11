@@ -83,6 +83,13 @@ h2 { margin: 8px 0; font-size: 16px; }
 #pages { display: flex; justify-content: space-between; margin-top: 8px; }
 #reader h2 { font-size: 24px; }
 .message-body { white-space: pre-wrap; line-height: 1.6; margin-top: var(--gap); }
+.message-formatted { white-space: normal; }
+.message-formatted :is(pre, code) { white-space: pre-wrap; overflow-wrap: anywhere; }
+.message-formatted table { max-width: 100%; border-spacing: 0; }
+.message-formatted img { max-width: 100%; height: auto; }
+.reader-actions .reader-content-actions { margin-inline-start: auto; }
+.reader-content-status { margin: 0; }
+.reader-content-status:not(:empty) { margin-block-start: .45rem; }
 .record { border-bottom: 1px solid var(--border); padding-block: var(--row-pad); }
 .contact-notes { white-space: pre-wrap; }
 .calendar-grid { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 4px; }
