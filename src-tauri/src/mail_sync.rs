@@ -1,5 +1,5 @@
-//! Bounded, insert-only Outlook Inbox import. This does not own OAuth refresh or
-//! the archived background worker's delta state, and does not apply mail rules.
+//! Insert-only Outlook folder import. It reads bounded Graph pages without changing
+//! the archived background worker's delta state or applying mail rules.
 
 use inkwell_tauri::{SCHEMA, vault::Vault};
 use reqwest::{Url, blocking::Client, redirect::Policy};
@@ -58,17 +58,17 @@ impl fmt::Display for SyncError {
         f.write_str(match self {
             Self::Workspace => "Could not complete the Outlook import in this workspace.",
             Self::UnsupportedSchema => "This workspace schema is not supported for Outlook import.",
-            Self::Account => "The Outlook account or its cached Inbox is unavailable.",
+            Self::Account => "The Outlook account or cached folder is unavailable.",
             Self::Credential => "No usable Outlook grant. Reauthorize the account in legacy Inkwell.",
             Self::AuthorizationUnavailable => "Could not refresh Outlook authorization. Check your connection and retry.",
             Self::AuthorizationStatus(status) => return write!(f, "Microsoft declined credential refresh (HTTP {status}). Retry or reauthorize in legacy Inkwell."),
             Self::Busy => "The workspace is busy. Retry the Outlook import.",
             Self::WorkspaceChanged => "The workspace changed during the Outlook import. Retry to use the current state.",
-            Self::Graph => "Could not read the Outlook Inbox from Microsoft.",
-            Self::GraphStatus(status) => return write!(f, "Microsoft rejected the Outlook Inbox request (HTTP {status})."),
-            Self::InvalidPage => "Microsoft returned an incomplete or oversized Outlook Inbox page.",
-            Self::UnsafeLink => "Microsoft returned an unexpected Outlook Inbox continuation.",
-            Self::RepeatedPage => "Microsoft returned a repeated Outlook Inbox continuation.",
+            Self::Graph => "Could not read the Outlook folder from Microsoft.",
+            Self::GraphStatus(status) => return write!(f, "Microsoft rejected the Outlook folder request (HTTP {status})."),
+            Self::InvalidPage => "Microsoft returned an incomplete or oversized Outlook folder page.",
+            Self::UnsafeLink => "Microsoft returned an unexpected Outlook folder continuation.",
+            Self::RepeatedPage => "Microsoft returned a repeated Outlook folder continuation.",
         })
     }
 }
@@ -83,27 +83,60 @@ pub struct SyncReport {
     pub more_available: bool,
 }
 
-pub fn outlook_accounts(path: &Path) -> Result<Vec<i64>, SyncError> {
+fn workspace_reader(path: &Path) -> Result<Connection, SyncError> {
     let db = Connection::open_with_flags(
         path,
         OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NOFOLLOW,
     )?;
     db.busy_timeout(Duration::from_secs(4))?;
-    let version: i64 = db.pragma_query_value(None, "user_version", |r| r.get(0))?;
-    if version != SCHEMA {
+    check_schema(&db)?;
+    Ok(db)
+}
+
+fn check_schema(db: &Connection) -> Result<(), SyncError> {
+    let schema: i64 = db.pragma_query_value(None, "user_version", |r| r.get(0))?;
+    if schema != SCHEMA {
         return Err(SyncError::UnsupportedSchema);
     }
+    Ok(())
+}
+
+pub fn outlook_accounts(path: &Path) -> Result<Vec<i64>, SyncError> {
+    let db = workspace_reader(path)?;
     let mut query = db.prepare("SELECT id FROM accounts WHERE provider='microsoft' ORDER BY id")?;
     Ok(query
         .query_map([], |row| row.get(0))?
         .collect::<rusqlite::Result<_>>()?)
 }
 
+/// Resolve a cached Outlook folder's local ID to its owning account without opening the vault.
+pub fn outlook_folder(path: &Path, local_id: i64) -> Result<i64, SyncError> {
+    let db = workspace_reader(path)?;
+    Ok(cached_folder(&db, local_id)?.0)
+}
+
 /// Run on a blocking thread with a trusted workspace DB path and selected account ID.
-/// Refreshes the encrypted grant when needed; does not modify messages at the provider.
 pub fn sync_inbox(
     path: &Path,
     account_id: i64,
+    progress: impl FnMut(SyncReport),
+) -> Result<SyncReport, SyncError> {
+    sync(path, Selection::Inbox(account_id), progress)
+}
+
+/// Run on a blocking thread. Resolves the selected cached folder and account in the
+/// workspace, refreshes authorization if needed, and only reads provider messages.
+pub fn sync_folder(
+    path: &Path,
+    local_id: i64,
+    progress: impl FnMut(SyncReport),
+) -> Result<SyncReport, SyncError> {
+    sync(path, Selection::CachedFolder(local_id), progress)
+}
+
+fn sync(
+    path: &Path,
+    selection: Selection,
     mut progress: impl FnMut(SyncReport),
 ) -> Result<SyncReport, SyncError> {
     let mut db = Connection::open_with_flags(
@@ -113,7 +146,7 @@ pub fn sync_inbox(
     db.busy_timeout(Duration::from_secs(4))?;
     db.pragma_update(None, "foreign_keys", true)?;
     db.pragma_update(None, "trusted_schema", false)?;
-    let snapshot = snapshot(&db, account_id)?;
+    let snapshot = snapshot(&db, selection)?;
     let vault = Vault::open(path.parent().ok_or(SyncError::Credential)?)
         .map_err(|_| SyncError::Credential)?;
     let client = Client::builder()
@@ -129,12 +162,13 @@ pub fn sync_inbox(
     let db = std::cell::RefCell::new(&mut db);
     let page_snapshot = std::cell::RefCell::new(None);
     let mut account_secret = snapshot.secret.clone();
-    walk_inbox(
-        &snapshot.inbox.remote_id,
+    walk_folder(
+        &snapshot.folder.remote_id,
+        snapshot.folder.is_inbox,
         |url| {
             let db = db.borrow();
-            let current = self::snapshot(&db, account_id)?;
-            if !current.same_account(&snapshot) || current.secret != account_secret {
+            let current = recheck(&db, selection)?;
+            if !current.same_source(&snapshot) || current.secret != account_secret {
                 return Err(SyncError::WorkspaceChanged);
             }
             let now = SystemTime::now()
@@ -170,8 +204,8 @@ pub fn sync_inbox(
                     serde_json::from_slice(&bytes).map_err(|_| SyncError::AuthorizationUnavailable)
                 })?;
             account_secret = secret;
-            let expected = self::snapshot(&db, account_id)?;
-            if !expected.same_account(&snapshot) || expected.secret != account_secret {
+            let expected = recheck(&db, selection)?;
+            if !expected.same_source(&snapshot) || expected.secret != account_secret {
                 return Err(SyncError::WorkspaceChanged);
             }
             *page_snapshot.borrow_mut() = Some(expected);
@@ -197,11 +231,7 @@ pub fn sync_inbox(
                 .map_err(|_| SyncError::Graph)?;
             Ok(bytes)
         },
-        |batch, removed| {
-            // Normal Inbox listing is not a delta feed; never infer deletions from it.
-            if !removed.is_empty() {
-                return Err(SyncError::InvalidPage);
-            }
+        |batch| {
             let expected = page_snapshot
                 .borrow_mut()
                 .take()
@@ -299,38 +329,104 @@ fn ensure_token(
     Ok((fresh.access_token, secret))
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Selection {
+    Inbox(i64),
+    CachedFolder(i64),
+}
+
 #[derive(PartialEq, Eq)]
-struct Inbox {
+struct Folder {
     local_id: Option<i64>,
     remote_id: String,
+    is_inbox: bool,
+}
+
+impl Folder {
+    fn checked(
+        local_id: Option<i64>,
+        remote_id: String,
+        is_inbox: bool,
+    ) -> Result<Self, SyncError> {
+        if !valid_id(&remote_id)
+            || matches!(remote_id.as_str(), "." | "..")
+            || (!is_inbox && remote_id.eq_ignore_ascii_case("inbox"))
+        {
+            return Err(SyncError::Account);
+        }
+        Ok(Self {
+            local_id,
+            remote_id,
+            is_inbox,
+        })
+    }
+
+    fn placement(&self) -> &'static str {
+        if self.is_inbox { "inbox" } else { "remote" }
+    }
+}
+
+fn cached_folder(db: &Connection, local_id: i64) -> Result<(i64, Folder), SyncError> {
+    let (account_id, remote_id, is_inbox) = db
+        .query_row(
+            "SELECT f.account_id,f.remote_id,f.well_known='inbox'
+             FROM remote_folders f JOIN accounts a ON a.id=f.account_id
+             WHERE f.id=? AND a.provider='microsoft'",
+            [local_id],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .optional()?
+        .ok_or(SyncError::Account)?;
+    Ok((
+        account_id,
+        Folder::checked(Some(local_id), remote_id, is_inbox)?,
+    ))
+}
+
+fn inbox_folder(db: &Connection, account_id: i64) -> Result<Folder, SyncError> {
+    let mut stmt = db.prepare(
+        "SELECT id,remote_id FROM remote_folders WHERE account_id=? AND well_known='inbox' LIMIT 2",
+    )?;
+    let mut rows = stmt.query([account_id])?;
+    if let Some(row) = rows.next()? {
+        let folder = Folder::checked(Some(row.get(0)?), row.get(1)?, true)?;
+        if rows.next()?.is_some() {
+            return Err(SyncError::Account);
+        }
+        Ok(folder)
+    } else {
+        Folder::checked(None, "inbox".into(), true)
+    }
 }
 
 #[derive(PartialEq, Eq)]
 struct Snapshot {
+    selection: Selection,
     account_id: i64,
     email: String,
     secret: String,
     client_id: String,
     data_version: i64,
-    inbox: Inbox,
+    folder: Folder,
 }
 
 impl Snapshot {
-    fn same_account(&self, other: &Self) -> bool {
+    fn same_source(&self, other: &Self) -> bool {
         self.account_id == other.account_id
             && self.email == other.email
             && self.client_id == other.client_id
-            && self.inbox == other.inbox
+            && self.folder == other.folder
     }
 }
 
-fn snapshot(db: &Connection, account_id: i64) -> Result<Snapshot, SyncError> {
+fn snapshot(db: &Connection, selection: Selection) -> Result<Snapshot, SyncError> {
     // Read the change counter first so even a commit during these reads invalidates the batch.
     let data_version = db.pragma_query_value(None, "data_version", |r| r.get(0))?;
-    let schema: i64 = db.pragma_query_value(None, "user_version", |r| r.get(0))?;
-    if schema != SCHEMA {
-        return Err(SyncError::UnsupportedSchema);
-    }
+    check_schema(db)?;
+    let (account_id, folder) = match selection {
+        Selection::Inbox(account_id) => (account_id, inbox_folder(db, account_id)?),
+        Selection::CachedFolder(local_id) => cached_folder(db, local_id)?,
+    };
     let (email, secret, client_id) = db
         .query_row(
             "SELECT email,secret,client_id FROM accounts WHERE id=? AND provider='microsoft'",
@@ -339,35 +435,21 @@ fn snapshot(db: &Connection, account_id: i64) -> Result<Snapshot, SyncError> {
         )
         .optional()?
         .ok_or(SyncError::Account)?;
-    let mut stmt = db.prepare(
-        "SELECT id,remote_id FROM remote_folders WHERE account_id=? AND well_known='inbox' LIMIT 2",
-    )?;
-    let mut rows = stmt.query([account_id])?;
-    let inbox = if let Some(row) = rows.next()? {
-        let inbox = Inbox {
-            local_id: Some(row.get(0)?),
-            remote_id: row.get(1)?,
-        };
-        if rows.next()?.is_some()
-            || !valid_id(&inbox.remote_id)
-            || matches!(inbox.remote_id.as_str(), "." | "..")
-        {
-            return Err(SyncError::Account);
-        }
-        inbox
-    } else {
-        Inbox {
-            local_id: None,
-            remote_id: "inbox".into(),
-        }
-    };
     Ok(Snapshot {
+        selection,
         account_id,
         email,
         secret,
         client_id,
         data_version,
-        inbox,
+        folder,
+    })
+}
+
+fn recheck(db: &Connection, selection: Selection) -> Result<Snapshot, SyncError> {
+    snapshot(db, selection).map_err(|error| match error {
+        SyncError::Account | SyncError::UnsupportedSchema => SyncError::WorkspaceChanged,
+        other => other,
     })
 }
 
@@ -434,7 +516,7 @@ fn valid_id(id: &str) -> bool {
     !id.is_empty() && id.len() <= 2048 && id.bytes().all(|b| b.is_ascii_graphic())
 }
 
-fn inbox_route(path: &str, expected: &str) -> bool {
+fn folder_route(path: &str, remote_id: &str, is_inbox: bool) -> bool {
     let folder = |path: &str| -> Option<Vec<u8>> {
         let raw = path
             .strip_prefix("/v1.0/me/mailFolders/")?
@@ -456,11 +538,11 @@ fn inbox_route(path: &str, expected: &str) -> bool {
         Some(decoded)
     };
     folder(path).is_some_and(|id| {
-        id.eq_ignore_ascii_case(b"inbox") || folder(expected).is_some_and(|value| value == id)
+        id == remote_id.as_bytes() || (is_inbox && id.eq_ignore_ascii_case(b"inbox"))
     })
 }
 
-fn continuation(raw: &str, inbox_path: &str) -> Result<Url, SyncError> {
+fn continuation(raw: &str, remote_id: &str, is_inbox: bool) -> Result<Url, SyncError> {
     // Check raw syntax as well as the parsed URL: its normalizer tolerates backslashes,
     // strips some control characters, and can erase empty user information.
     if raw.len() > MAX_LINK_BYTES
@@ -471,12 +553,12 @@ fn continuation(raw: &str, inbox_path: &str) -> Result<Url, SyncError> {
         || !raw
             .strip_prefix(GRAPH)
             .and_then(|tail| tail.split_once('?'))
-            .is_some_and(|(path, _)| inbox_route(path, inbox_path))
+            .is_some_and(|(path, _)| folder_route(path, remote_id, is_inbox))
     {
         return Err(SyncError::UnsafeLink);
     }
     let url = Url::parse(raw).map_err(|_| SyncError::UnsafeLink)?;
-    if !inbox_route(url.path(), inbox_path)
+    if !folder_route(url.path(), remote_id, is_inbox)
         || url.fragment().is_some()
         || url.query().is_none_or(str::is_empty)
     {
@@ -485,16 +567,16 @@ fn continuation(raw: &str, inbox_path: &str) -> Result<Url, SyncError> {
     Ok(url)
 }
 
-fn walk_inbox(
+fn walk_folder(
     remote_id: &str,
+    is_inbox: bool,
     mut get: impl FnMut(Url) -> Result<Vec<u8>, SyncError>,
-    mut commit: impl FnMut(Batch, HashSet<String>) -> Result<(), SyncError>,
+    mut commit: impl FnMut(Batch) -> Result<(), SyncError>,
 ) -> Result<(), SyncError> {
     let mut url = Url::parse(GRAPH).map_err(|_| SyncError::UnsafeLink)?;
     url.path_segments_mut()
         .map_err(|_| SyncError::UnsafeLink)?
         .extend(["v1.0", "me", "mailFolders", remote_id, "messages"]);
-    let path = url.path().to_owned();
     url.query_pairs_mut()
         .append_pair("$top", &PAGE_SIZE.to_string())
         .append_pair("$orderby", "receivedDateTime desc")
@@ -515,18 +597,17 @@ fn walk_inbox(
             return Err(SyncError::InvalidPage);
         }
         let mut seen_ids = HashSet::new();
-        let mut excluded = HashSet::new();
         let mut messages = Vec::new();
         for value in page.value {
+            // A folder listing is not a delta feed; never infer deletions from it.
+            if value.get("@removed").is_some() {
+                return Err(SyncError::InvalidPage);
+            }
             let id = value
                 .get("id")
                 .and_then(|id| id.as_str())
                 .filter(|id| valid_id(id))
                 .ok_or(SyncError::InvalidPage)?;
-            if value.get("@removed").is_some() {
-                excluded.insert(id.to_owned());
-                continue;
-            }
             if seen_ids.insert(id.to_owned()) {
                 let message: GraphMessage =
                     serde_json::from_value(value).map_err(|_| SyncError::InvalidPage)?;
@@ -543,7 +624,7 @@ fn walk_inbox(
         let next = page
             .next
             .as_deref()
-            .map(|next| continuation(next, &path))
+            .map(|next| continuation(next, remote_id, is_inbox))
             .transpose()?;
         if next.as_ref().is_some_and(|next| {
             let digest: [u8; 32] = Sha256::digest(next.as_str()).into();
@@ -551,15 +632,11 @@ fn walk_inbox(
         }) {
             return Err(SyncError::RepeatedPage);
         }
-        messages.retain(|message| !excluded.contains(&message.id));
-        commit(
-            Batch {
-                messages,
-                pages: 1,
-                more_available: next.is_some(),
-            },
-            excluded,
-        )?;
+        commit(Batch {
+            messages,
+            pages: 1,
+            more_available: next.is_some(),
+        })?;
         match next {
             Some(next) => url = next,
             None => return Ok(()),
@@ -578,20 +655,15 @@ fn fetch_inbox(
         more_available: false,
     };
     let mut seen = HashSet::new();
-    let mut excluded = HashSet::new();
-    walk_inbox(remote_id, get, |page, removed| {
+    walk_folder(remote_id, true, get, |page| {
         collected.pages += 1;
         collected.messages.extend(
             page.messages
                 .into_iter()
                 .filter(|item| seen.insert(item.id.clone())),
         );
-        excluded.extend(removed);
         Ok(())
     })?;
-    collected
-        .messages
-        .retain(|item| !excluded.contains(&item.id));
     Ok(collected)
 }
 
@@ -688,10 +760,7 @@ fn recipients(list: &[Recipient]) -> String {
 fn apply(db: &mut Connection, expected: &Snapshot, batch: Batch) -> Result<SyncReport, SyncError> {
     register_keys(db)?;
     let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
-    let current = snapshot(&tx, expected.account_id).map_err(|error| match error {
-        SyncError::Account | SyncError::UnsupportedSchema => SyncError::WorkspaceChanged,
-        other => other,
-    })?;
+    let current = recheck(&tx, expected.selection)?;
     if current != *expected {
         return Err(SyncError::WorkspaceChanged);
     }
@@ -733,7 +802,7 @@ fn apply(db: &mut Connection, expected: &Snapshot, batch: Batch) -> Result<SyncR
     };
     {
         let mut insert = tx.prepare("INSERT INTO messages(id,account_id,remote_key,folder,remote_folder_id,sender,recipient,cc,bcc,subject,body,date,unread,flagged,starred)
-             VALUES(?,?,?,'inbox',?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(remote_key) DO NOTHING")?;
+             VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(remote_key) DO NOTHING")?;
         let mut attachment =
             tx.prepare("INSERT INTO message_attachment_status(message_id,present) VALUES(?,1)")?;
         for message in batch.messages {
@@ -752,7 +821,8 @@ fn apply(db: &mut Connection, expected: &Snapshot, batch: Batch) -> Result<SyncR
                 id,
                 expected.account_id,
                 format!("{}:graph:{}", expected.account_id, message.id),
-                expected.inbox.local_id,
+                expected.folder.placement(),
+                expected.folder.local_id,
                 sender,
                 recipients(&message.to_recipients),
                 recipients(&message.cc_recipients),
@@ -791,6 +861,10 @@ mod tests {
     const NEXT: &str =
         "https://graph.microsoft.com/v1.0/me/mailFolders/cached-inbox/messages?$skiptoken=";
 
+    fn snapshot(db: &Connection, account_id: i64) -> Result<Snapshot, SyncError> {
+        super::snapshot(db, Selection::Inbox(account_id))
+    }
+
     fn schema(db: &Connection) {
         db.execute_batch(r#"
             PRAGMA user_version=22;
@@ -813,8 +887,8 @@ mod tests {
                 present INTEGER NOT NULL CHECK(present IN (0,1)));
             CREATE TABLE mail_sync_state(folder_id INTEGER PRIMARY KEY, next_url TEXT, delta_url TEXT);
             INSERT INTO accounts VALUES (1,'a@example.test','fixture','microsoft','client'), (2,'b@example.test','fixture','microsoft','client');
-            INSERT INTO remote_folders VALUES(7,1,'cached-inbox','inbox'),(8,2,'other-inbox','inbox');
-            INSERT INTO mail_sync_state VALUES(7,'archive-next','archive-delta');
+            INSERT INTO remote_folders VALUES(7,1,'cached-inbox','inbox'),(8,2,'other-inbox','inbox'),(9,1,'Ham/+==','');
+            INSERT INTO mail_sync_state VALUES(7,'archive-next','archive-delta'),(9,'ham-next','ham-delta');
             CREATE TRIGGER message_collections_insert AFTER INSERT ON messages BEGIN
                 UPDATE messages SET sender_key=inkwell_sender_key(NEW.sender), domain_key=inkwell_domain_key(NEW.sender),
                     subject_key=inkwell_subject_key(NEW.subject) WHERE id=NEW.id;
@@ -868,9 +942,8 @@ mod tests {
         "#).unwrap();
         let pages = || {
             vec![
-                json!({"value": [message("keep"),message("new/id"),message("deleted"),message("removed")], "@odata.nextLink": format!("{NEXT}2")}),
-                json!({"value": [message("new/id"),message("failed"),message("running"),message("pending"),
-                {"id": "removed", "@removed": {"reason":"deleted"}}]}),
+                json!({"value": [message("keep"),message("new/id"),message("deleted")], "@odata.nextLink": format!("{NEXT}2")}),
+                json!({"value": [message("new/id"),message("failed"),message("running"),message("pending")]}),
             ]
         };
         let expected = snapshot(&db, 1).unwrap();
@@ -915,13 +988,144 @@ mod tests {
     }
 
     #[test]
+    fn selected_folder_backfills_its_own_placement_without_moving_or_reviving_mail() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("fixture.db");
+        let mut db = Connection::open(&path).unwrap();
+        schema(&db);
+        db.execute_batch(r#"
+            INSERT INTO messages(id,account_id,remote_key,folder,remote_folder_id,sender,recipient,subject,body,date,local_folder_override,local_destination_id)
+            VALUES (10,1,'1:graph:already','inbox',7,'Local','','Local subject','Local body','local date',1,8);
+            INSERT INTO provider_jobs VALUES
+                (1,1,'mail',20,'delete','{"remote_id":"deleted"}','done'),
+                (2,1,'mail',21,'move','{"remote_id":"moving"}','pending');
+        "#).unwrap();
+        assert_eq!(outlook_folder(&path, 9), Ok(1));
+        assert_eq!(outlook_folder(&path, 8), Ok(2));
+        let selection = Selection::CachedFolder(9);
+        let expected = super::snapshot(&db, selection).unwrap();
+        assert_eq!(expected.account_id, 1);
+        assert!(!expected.folder.is_inbox);
+        let next = "https://graph.microsoft.com/v1.0/me/mailFolders/Ham%2f%2B%3D%3D/messages?$skiptoken=a%2Bb";
+        let mut urls = Vec::new();
+        let mut reports = Vec::new();
+        walk_folder(
+            &expected.folder.remote_id,
+            expected.folder.is_inbox,
+            |url| {
+                urls.push(url.to_string());
+                Ok(if urls.len() == 1 {
+                    assert_eq!(url.path(), "/v1.0/me/mailFolders/Ham%2F+==/messages");
+                    json!({"value": [message("already"),message("new"),message("deleted"),message("moving")], "@odata.nextLink": next})
+                } else {
+                    assert_eq!(url.as_str(), next);
+                    json!({"value": [message("new"),message("second")]})
+                }
+                .to_string()
+                .into_bytes())
+            },
+            |batch| {
+                reports.push(apply(&mut db, &expected, batch)?);
+                Ok(())
+            },
+        ).unwrap();
+        assert_eq!(
+            reports,
+            [
+                SyncReport {
+                    inserted: 1,
+                    pages: 1,
+                    more_available: true
+                },
+                SyncReport {
+                    inserted: 1,
+                    pages: 1,
+                    more_available: false
+                },
+            ]
+        );
+        assert!(db.query_row("SELECT count(*)=2 FROM messages WHERE id>21 AND account_id=1 AND folder='remote' AND remote_folder_id=9 AND local_folder_override=0 AND remote_key IN ('1:graph:new','1:graph:second')", [], |r| r.get::<_, bool>(0)).unwrap());
+        assert!(db.query_row("SELECT count(*)=1 FROM messages WHERE id=10 AND folder='inbox' AND remote_folder_id=7 AND local_folder_override=1 AND local_destination_id=8 AND body='Local body'", [], |r| r.get::<_, bool>(0)).unwrap());
+        assert!(db.query_row("SELECT (SELECT count(*) FROM messages)=3 AND (SELECT count(*) FROM provider_jobs)=2 AND EXISTS (SELECT 1 FROM mail_sync_state WHERE folder_id=9 AND next_url='ham-next' AND delta_url='ham-delta')", [], |r| r.get::<_, bool>(0)).unwrap());
+    }
+
+    #[test]
+    fn selected_folder_rejects_inbox_alias_and_other_folder_routes_before_apply() {
+        for folder_segment in [
+            "Inbox",
+            "%69nbox",
+            "cached-inbox",
+            "other-inbox",
+            "ham%2F+==",
+            "Ham%252F+==",
+        ] {
+            let mut requests = 0;
+            let result = walk_folder(
+                "Ham/+==",
+                false,
+                |_| {
+                    requests += 1;
+                    let next = format!(
+                        "{GRAPH}/v1.0/me/mailFolders/{folder_segment}/messages?$skiptoken=2"
+                    );
+                    Ok(json!({"value": [message("new")], "@odata.nextLink": next})
+                        .to_string()
+                        .into_bytes())
+                },
+                |_| panic!("applied a page with a cross-folder continuation"),
+            );
+            assert_eq!(result, Err(SyncError::UnsafeLink), "{folder_segment}");
+            assert_eq!(requests, 1);
+        }
+    }
+
+    #[test]
+    fn selected_folder_requires_a_valid_cached_microsoft_folder() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("fixture.db");
+        let mut db = Connection::open(&path).unwrap();
+        schema(&db);
+        db.execute_batch(
+            "
+            INSERT INTO accounts VALUES (3,'c@example.test','fixture','jmap','client');
+            INSERT INTO remote_folders VALUES (11,3,'jmap-folder',''),(12,4,'orphan',''),
+                (13,1,'..',''),(14,1,'Inbox',''),(15,1,'bad id','');
+        ",
+        )
+        .unwrap();
+        for id in [10, 11, 12, 13, 14, 15] {
+            assert_eq!(outlook_folder(&path, id), Err(SyncError::Account));
+            // Reject before opening the nonexistent fixture vault or creating an HTTP client.
+            assert_eq!(
+                sync_folder(&path, id, |_| panic!("unexpected progress")),
+                Err(SyncError::Account)
+            );
+        }
+        let expected = super::snapshot(&db, Selection::CachedFolder(9)).unwrap();
+        Connection::open(&path)
+            .unwrap()
+            .execute("UPDATE remote_folders SET account_id=2 WHERE id=9", [])
+            .unwrap();
+        assert_eq!(
+            apply(
+                &mut db,
+                &expected,
+                fixture(vec![json!({"value": [message("late")]})]).unwrap()
+            ),
+            Err(SyncError::WorkspaceChanged)
+        );
+        assert_eq!(outlook_folder(&path, 9), Ok(2));
+    }
+
+    #[test]
     fn follows_inbox_alias_without_rewriting_cursor() {
         let mut fetched = Vec::new();
         let alias =
             "https://graph.microsoft.com/v1.0/me/mailFolders/Inbox/messages?$skiptoken=a%2Bb%3D";
         let mut committed = 0;
-        walk_inbox(
+        walk_folder(
             "cached-inbox",
+            true,
             |url| {
                 fetched.push(url.to_string());
                 Ok(if fetched.len() == 1 {
@@ -932,7 +1136,7 @@ mod tests {
                 .to_string()
                 .into_bytes())
             },
-            |_, _| {
+            |_| {
                 committed += 1;
                 Ok(())
             },
@@ -940,7 +1144,7 @@ mod tests {
         .unwrap();
         assert_eq!(fetched[1], alias);
         assert_eq!(committed, 2);
-        assert!(continuation("https://graph.microsoft.com/v1.0/me/mailFolders/id%2f%2B%3D%3D/messages?$skiptoken=2", "/v1.0/me/mailFolders/id%2F+==/messages").is_ok());
+        assert!(continuation("https://graph.microsoft.com/v1.0/me/mailFolders/id%2f%2B%3D%3D/messages?$skiptoken=2", "id/+==", false).is_ok());
     }
 
     #[test]
@@ -989,6 +1193,7 @@ mod tests {
         for page in [
             json!({}),
             json!({"value": [{"id":"too-partial"}]}),
+            json!({"value": [message("valid"), {"id":"excluded", "@removed": {"reason":"deleted"}}]}),
             json!({"value": vec![message("duplicate"); PAGE_SIZE + 1]}),
             json!({"value": [],"@odata.nextLink": 4}),
         ] {

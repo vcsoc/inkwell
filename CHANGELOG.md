@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.2.0-alpha.17
+
+- Added an Unread Folders tree, persisted sidebar sizing, tighter sidebar padding, and message loading as you scroll.
+- Added folder and message context menus and compact reader toolbar buttons. Unsupported connected-mail operations are explicitly disabled, not applied locally.
+- Added selected Outlook folder backfill and links to cached mail already filed elsewhere.
+
 ## 0.2.0-alpha.16
 
 - Restyled All Folders with a compact dark tree, account-first ordering, colored folder icons, and cached unread badges. Collapsed branches roll up unread messages from their subfolders.

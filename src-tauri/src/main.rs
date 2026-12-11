@@ -129,6 +129,7 @@ struct InboxJob {
     inserted: usize,
     accounts: usize,
     errors: Vec<String>,
+    folder_id: Option<i64>,
 }
 static INBOX_JOB: std::sync::Mutex<Option<InboxJob>> = std::sync::Mutex::new(None);
 
@@ -138,23 +139,35 @@ fn inbox_job_status() -> Option<InboxJob> {
 }
 
 #[tauri::command]
-fn start_inbox_job() -> Result<InboxJob, String> {
+fn start_inbox_job(folder_id: Option<i64>) -> Result<InboxJob, String> {
+    if folder_id.is_some_and(|id| id <= 0) {
+        return Err("Choose a connected Outlook folder.".into());
+    }
     let path = workspace_database().ok_or_else(|| StoreError::Missing.to_string())?;
     let mut slot = INBOX_JOB
         .lock()
         .map_err(|_| "Inbox import is unavailable.")?;
     if let Some(job) = slot.as_ref().filter(|job| job.running) {
-        return Ok(job.clone());
+        return if job.folder_id == folder_id {
+            Ok(job.clone())
+        } else {
+            Err("Another Outlook sync is already running.".into())
+        };
     }
     let job = InboxJob {
         running: true,
+        folder_id,
         ..InboxJob::default()
     };
     *slot = Some(job.clone());
     drop(slot);
     tauri::async_runtime::spawn(async move {
         let result = tauri::async_runtime::spawn_blocking(move || -> Result<(), String> {
-            let accounts = mail_sync::outlook_accounts(&path).map_err(|e| e.to_string())?;
+            let accounts = if let Some(id) = folder_id {
+                vec![mail_sync::outlook_folder(&path, id).map_err(|e| e.to_string())?]
+            } else {
+                mail_sync::outlook_accounts(&path).map_err(|e| e.to_string())?
+            };
             if accounts.is_empty() {
                 return Err("No connected Outlook accounts were found.".into());
             }
@@ -166,7 +179,7 @@ fn start_inbox_job() -> Result<InboxJob, String> {
             // SQLite has one writer; keep one import lane and leave independent UI reads to the blocking pool.
             for id in accounts {
                 let mut previous = mail_sync::SyncReport::default();
-                let result = mail_sync::sync_inbox(&path, id, |page| {
+                let progress = |page: mail_sync::SyncReport| {
                     if let Ok(mut slot) = INBOX_JOB.lock() {
                         if let Some(job) = slot.as_mut() {
                             job.pages += page.pages - previous.pages;
@@ -174,7 +187,12 @@ fn start_inbox_job() -> Result<InboxJob, String> {
                         }
                     }
                     previous = page;
-                });
+                };
+                let result = if let Some(folder) = folder_id {
+                    mail_sync::sync_folder(&path, folder, progress)
+                } else {
+                    mail_sync::sync_inbox(&path, id, progress)
+                };
                 if let Err(error) = result {
                     if let Ok(mut slot) = INBOX_JOB.lock() {
                         if let Some(job) = slot.as_mut() {
@@ -287,6 +305,58 @@ async fn delete_local_event(id: i64, prior: EventFields) -> Result<(), String> {
 }
 
 #[tauri::command]
+async fn cached_folder_placements(id: i64) -> Result<Vec<(String, String, i64)>, String> {
+    read(move |workspace| workspace.cached_folder_placements(id)).await
+}
+
+#[tauri::command]
+async fn apply_local_mail(
+    action: inkwell_tauri::mail_local_actions::LocalMailAction,
+) -> Result<inkwell_tauri::mail_local_actions::LocalMailResult, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let path = workspace_database().ok_or(StoreError::Missing)?;
+        Workspace::open_for_local_mail(&path)?.apply_local_mail(&action)
+    })
+    .await
+    .map_err(|_| "Could not start the local mail operation.".to_owned())?
+    .map_err(|error| error.to_string())
+}
+
+#[tauri::command]
+async fn save_message_text(window: tauri::WebviewWindow, id: i64) -> Result<bool, String> {
+    use std::{fs::OpenOptions, io::Write};
+    use tauri_plugin_dialog::DialogExt;
+    let message = read(move |db| db.message(id)).await?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let Some(path) = window
+            .dialog()
+            .file()
+            .set_parent(&window)
+            .add_filter("Plain text", &["txt"])
+            .set_file_name("message.txt")
+            .blocking_save_file()
+        else {
+            return Ok(false);
+        };
+        let path = path.into_path().map_err(|_| "Choose a local file.")?;
+        let mut file = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(path)
+            .map_err(|_| "Could not create this file. Choose a new filename.")?;
+        write!(
+            file,
+            "From: {}\nTo: {}\nSubject: {}\nDate: {}\n\n{}",
+            message.sender, message.recipient, message.subject, message.date, message.body
+        )
+        .map_err(|_| "Could not save the message.")?;
+        Ok(true)
+    })
+    .await
+    .map_err(|_| "Could not open the save dialog.")?
+}
+
+#[tauri::command]
 async fn export_theme(
     window: tauri::WebviewWindow,
     format: String,
@@ -386,6 +456,9 @@ fn main() {
             events,
             save_local_event,
             delete_local_event,
+            cached_folder_placements,
+            apply_local_mail,
+            save_message_text,
             export_theme,
             export_calendar
         ])

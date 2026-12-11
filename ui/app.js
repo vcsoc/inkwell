@@ -1,7 +1,6 @@
 'use strict';
 const $ = (id) => document.getElementById(id);
 const state = { view: 'mail', folder: 'inbox', folders: [], search: '', scope: 'folder', offset: 0, list: 0, reader: 0, navigation: 0 };
-const pageSize = 50;
 const invoke = (command, args) => window.__TAURI__.core.invoke(command, args);
 
 function element(tag, text, className) {
@@ -91,7 +90,7 @@ function sectionHeading(key, label, target, icon) {
   return { heading, open: control.open };
 }
 function markFolder(reveal = false) {
-  for (const [key, { button, parents }] of folderRows) {
+  for (const { key, button, parents } of folderRows.values()) {
     const current = state.view === 'mail' && key === state.folder;
     button.setAttribute('aria-current', String(current));
     if (current && reveal) parents.forEach((open) => open());
@@ -102,6 +101,12 @@ const folderCollator = new Intl.Collator(undefined, { numeric: true, sensitivity
 let folderBadgeId = 0;
 const unreadCount = (folder) => Number.isSafeInteger(folder?.unread) && folder.unread > 0 ? folder.unread : 0;
 function folders() {
+  folderRows.clear();
+  renderFolderTree(false);
+  renderFolderTree(true);
+  markFolder();
+}
+function renderFolderTree(unreadOnly) {
   const groups = new Map();
   const byKey = new Map(state.folders.map((folder) => [folder.key, folder]));
   const splitPath = (label) => label.split('/').map((segment) => segment.trim()).filter(Boolean);
@@ -118,7 +123,8 @@ function folders() {
   }
   for (const folder of state.folders) {
     const kind = folder.key.startsWith('local-') ? 'local' : folder.account ? 'account' : 'built-in';
-    const groupKey = JSON.stringify([kind, folder.account]);
+    if (unreadOnly && (kind === 'built-in' || !unreadCount(folder))) continue;
+    const groupKey = JSON.stringify([unreadOnly, kind, folder.account]);
     if (!groups.has(groupKey)) groups.set(groupKey, { kind, label: folder.account || 'Mail folders', nodes: new Map() });
     const group = groups.get(groupKey);
     let branch = group;
@@ -133,8 +139,12 @@ function folders() {
     branch.folders.push(folder);
   }
   const contents = document.createDocumentFragment();
-  contents.append(element('h2', 'All Folders', 'folder-tree-title'));
-  folderRows.clear();
+  const body = element('div', null, 'folder-children');
+  if (unreadOnly) {
+    contents.append(sectionHeading('unread-root', 'Unread Folders', body).heading, body);
+    if (!groups.size) body.append(element('p', 'No unread folders', 'folder-tree-empty'));
+  } else contents.append(element('h2', 'All Folders', 'folder-tree-title'));
+  const container = unreadOnly ? body : contents;
   const rank = (branch) => {
     const index = folderRanks.indexOf(branch.folders[0]?.role);
     return index < 0 ? folderRanks.length : index;
@@ -178,7 +188,9 @@ function folders() {
         updateBadge(true);
         if (folder) {
           row.onclick = () => select('mail', folder.key);
-          folderRows.set(folder.key, { button: row, parents });
+          folderRows.set(row, { key: folder.key, button: row, parents });
+          if (mailMenus?.isFavorite(folder.key)) row.classList.add('favorite-folder');
+          mailMenus?.bindFolder(row, folder, () => folderActions(folder));
         } else row.classList.add('virtual-folder');
         entry.append(row);
         if (index === 0 && children) {
@@ -200,10 +212,9 @@ function folders() {
     children.setAttribute('aria-label', group.label);
     const header = sectionHeading(key, group.label, children, group.kind === 'account' ? 'account' : group.kind === 'local' ? 'local' : 'folder');
     renderBranches(children, group.nodes, [key], [header.open], 0, group.kind === 'built-in');
-    contents.append(header.heading, children);
+    container.append(header.heading, children);
   }
-  $('folders').replaceChildren(contents);
-  markFolder();
+  $(unreadOnly ? 'unread-folders' : 'folders').replaceChildren(contents);
 }
 function select(view, folder, options = {}) {
   if (state.view === 'theme' && view !== 'theme') window.InkwellTheme.revert();
@@ -218,6 +229,9 @@ function select(view, folder, options = {}) {
   $('search').value = state.search;
   $('search-scope').value = options.scope || 'workspace';
   markFolder(Boolean(folder));
+  const target = view === 'mail' && remoteFolderId(state.folder);
+  syncButton.title = target ? 'Sync this Outlook folder' : 'Sync Outlook Inbox';
+  syncButton.setAttribute('aria-label', syncButton.title);
   for (const button of $('sections').querySelectorAll('button')) {
     button.setAttribute('aria-pressed', String(button.dataset.view === view));
   }
@@ -232,11 +246,11 @@ async function refresh() {
     const result = await invoke('folders');
     if (ticket !== state.navigation) return;
     state.folders = result;
+    folders();
     if (!result.some((folder) => folder.key === state.folder)) {
       select(state.view, 'inbox');
       return;
     }
-    folders();
     if (list === state.list) await load();
   } catch (error) {
     if (ticket === state.navigation && list === state.list) $('status').textContent = errorMessage(error);
@@ -257,7 +271,9 @@ function mailRow(data) {
   }
   if (data.starred) subject.append(element('span', ' [Starred]', 'date'));
   row.append(sender, date, subject);
+  row.dataset.messageId = String(data.id);
   row.onclick = () => openMessage(data.id, row);
+  mailMenus?.bindMessage(row, data, () => messageActions(data, row));
   return row;
 }
 function item(title, detail) {
@@ -272,10 +288,15 @@ function formatDate(value) {
 }
 async function load() {
   const ticket = ++state.list;
-  const { view, folder, search, offset, scope } = state;
+  nextPage = null;
+  mailObserver.unobserve($('mail-tail'));
+  $('mail-tail').hidden = true;
+  $('retry-mail-page').hidden = true;
+  $('mail-tail-status').textContent = '';
+  const { view, folder, search, scope } = state;
+  const offset = 0;
   if (view === 'theme') {
     $('title').textContent = 'Theme Studio';
-    $('pages').hidden = true;
     $('status').textContent = '';
     $('rows').replaceChildren();
     window.InkwellTheme.mount($('rows'));
@@ -283,7 +304,6 @@ async function load() {
   }
   if (view === 'calendar') {
     $('title').textContent = 'Calendar';
-    $('pages').hidden = true;
     $('status').textContent = '';
     $('rows').replaceChildren();
     window.InkwellCalendar.mount($('rows'), state.date);
@@ -293,7 +313,7 @@ async function load() {
   $('title').textContent = view === 'search' ? 'Workspace search' : view === 'mail' ? state.folders.find((item) => item.key === folder)?.label || 'Inbox' : 'People';
   $('status').textContent = 'Reading workspace...';
   $('rows').replaceChildren();
-  $('pages').hidden = true;
+  $('index').scrollTop = 0;
   try {
     const controls = $('mail-filters').elements;
     const filters = { unread: controls.unread.checked, starred: controls.starred.checked, from: controls.from.value || null, to: controls.to.value || null, oldest: controls.order.value === 'oldest' };
@@ -331,10 +351,20 @@ async function load() {
     if (view === 'search' && rows.length) groups.push(element('h2', 'Mail'));
     $('rows').replaceChildren(...groups, ...rows);
     $('status').textContent = rows.length || groups.length ? '' : 'Nothing to show here.';
-    if (isMail) {
-      $('pages').hidden = !(offset || result.more);
-      $('previous').disabled = offset === 0;
-      $('next').disabled = !result.more;
+    if (!rows.length && view === 'mail' && !search && !filters.unread && !filters.starred && !filters.from && !filters.to && remoteFolderId(folder)) {
+      $('rows').append(action('Sync this Outlook folder', () => startInboxSync(remoteFolderId(folder))));
+      $('status').textContent = 'No messages are filed in this Outlook folder in the cache.';
+      void invoke('cached_folder_placements', { id: remoteFolderId(folder) }).then((placements) => {
+        if (ticket !== state.list || !Array.isArray(placements)) return;
+        for (const [key, label, count] of placements) {
+          $('rows').append(action(`View ${count} cached in ${key.startsWith('local-') ? 'Local folders / ' : ''}${label}`, () => select('mail', key)));
+        }
+      }).catch(() => {});
+    }
+    if (isMail && result.more && result.rows.length) {
+      nextPage = { ticket, offset: result.rows.length, args: { folder, search, scope: view === 'search' ? 'all' : scope, filters } };
+      $('mail-tail').hidden = false;
+      mailObserver.observe($('mail-tail'));
     }
   } catch (error) {
     if (ticket === state.list) $('status').textContent = errorMessage(error);
@@ -362,31 +392,149 @@ async function openMessage(id, row) {
       controls.setAttribute('role', 'group');
       controls.setAttribute('aria-label', 'Email actions');
       const quoted = (message.body || '').split('\n').map((line) => `> ${line}`).join('\n');
-      controls.append(action('Reply as draft', () => window.InkwellDrafts.show(null, {
+      controls.append(readerAction('Reply as draft', 'reply', () => window.InkwellDrafts.show(null, {
         recipient: message.sender, subject: /^re:/i.test(message.subject) ? message.subject : `Re: ${message.subject}`,
         body: `\n\n${message.sender} wrote:\n${quoted}`,
-      })), action('Forward as draft', () => window.InkwellDrafts.show(null, {
+      })), readerAction('Forward as draft', 'forward', () => window.InkwellDrafts.show(null, {
         subject: /^(?:fw|fwd):/i.test(message.subject) ? message.subject : `Fwd: ${message.subject}`,
         body: `\n\nForwarded message\nFrom: ${message.sender}\nTo: ${message.recipient}\nSubject: ${message.subject}\n\n${message.body}`,
       })));
-      controls.append(action('Create event from email', () => window.InkwellCalendar.openFromMail({
+      controls.append(readerAction('Create event from email', 'event', () => window.InkwellCalendar.openFromMail({
         title: (message.subject || 'Email follow-up').slice(0, 200),
         notes: [`From: ${message.sender}`, `Received: ${formatDate(message.date)}`, '', message.body].join('\n').slice(0, 10000),
       })));
       $('reader').prepend(controls);
       window.InkwellMailPreview.mount(message, body, controls,
         (allow) => invoke('set_remote_images', { id, html: message.html_body, allow }),
-        () => ticket === state.reader);
+        () => ticket === state.reader, paintReaderIcon);
     }
     if (draftFolder) {
       const draft = await invoke('plain_draft', { id });
       if (ticket !== state.reader) return;
-      if (draft) $('reader').prepend(action('Edit draft', () => window.InkwellDrafts.show(draft)));
+      if (draft) $('reader').prepend(readerAction('Edit draft', 'edit', () => window.InkwellDrafts.show(draft)));
       else $('reader').prepend(element('p', 'Open this draft in the legacy app to edit it.', 'metadata'));
     }
   } catch (error) {
     if (ticket === state.reader) $('reader').replaceChildren(back, element('p', errorMessage(error), 'placeholder'));
   }
+}
+const mailMenus = window.InkwellMailMenus?.create({
+  onError: (error) => window.alert(error?.message || String(error)),
+  onFavoritesChange: folders,
+});
+const mailTabs = new Map();
+let lastMove;
+function openMailTab(key, label, activate) {
+  mailTabs.set(key, { label, activate });
+  const nav = $('mail-tabs');
+  nav.replaceChildren();
+  for (const [id, tab] of mailTabs) {
+    const group = element('span', null, 'mail-tab');
+    group.append(action(tab.label, tab.activate), action('×', () => {
+      mailTabs.delete(id);
+      group.remove();
+      nav.hidden = !mailTabs.size;
+    }));
+    group.lastElementChild.setAttribute('aria-label', `Close ${tab.label}`);
+    nav.append(group);
+  }
+  nav.hidden = false;
+  return activate();
+}
+async function localMail(operation) {
+  const result = await invoke('apply_local_mail', { action: operation });
+  clearReader();
+  await refresh();
+  return result;
+}
+function folderActions(folder) {
+  const id = folder.key.startsWith('local-') ? Number(folder.key.slice(6)) : null;
+  return {
+    openTab: () => openMailTab(folder.key, folder.label, () => select('mail', folder.key)),
+    search: () => { select('mail', folder.key, { scope: 'subfolders' }); $('search').focus(); },
+    newSubfolder: id ? async () => {
+      const name = window.prompt('New subfolder name');
+      if (name?.trim()) await localMail({ action: 'create_folder', name, parent: folder.key });
+    } : null,
+    rename: id ? async () => {
+      const name = window.prompt('Rename local folder', folder.label);
+      if (name?.trim()) await localMail({ action: 'rename_folder', folder_id: id, name });
+    } : null,
+    delete: id ? async () => {
+      if (window.confirm('Delete this empty local folder?')) await localMail({ action: 'delete_folder', folder_id: id });
+    } : null,
+    markRead: id ? () => localMail({ action: 'mark_folder_read', folder_id: id }) : null,
+  };
+}
+async function composeFromMessage(id, kind) {
+  const message = await invoke('message', { id });
+  const subject = message.subject || '(No subject)';
+  if (kind === 'new') return window.InkwellDrafts.show(null, { subject, body: message.body });
+  const addresses = (value) => (value || '').match(/[A-Z0-9.!#$%&'*+/=?^_`{|}~-]+@[A-Z0-9.-]+/gi) || [];
+  const to = [...new Set([...addresses(message.sender), ...(kind === 'all' ? addresses(message.recipient) : [])])].join(', ');
+  return window.InkwellDrafts.show(null, {
+    recipient: kind === 'forward' ? '' : to,
+    subject: kind === 'forward' ? (/^(fw|fwd):/i.test(subject) ? subject : `Fwd: ${subject}`) : (/^re:/i.test(subject) ? subject : `Re: ${subject}`),
+    body: kind === 'forward' ? `\n\nForwarded message\nFrom: ${message.sender}\nTo: ${message.recipient}\nSubject: ${subject}\n\n${message.body}`
+      : `\n\n${message.sender} wrote:\n${message.body.split('\n').map((line) => `> ${line}`).join('\n')}`,
+  });
+}
+async function printMail(id) {
+  const message = await invoke('message', { id });
+  const print = element('article', null, 'print-mail');
+  print.append(element('h1', message.subject), element('p', `${message.sender} — ${message.date}`), element('div', message.body, 'message-body'));
+  document.body.append(print);
+  try { window.print(); } finally { print.remove(); }
+}
+function messageActions(data, row) {
+  const update = (action, fields = {}) => () => localMail({ action, ids: [data.id], ...fields });
+  const move = (folder) => async () => {
+    await update('move', { folder: folder.key })();
+    lastMove = folder;
+  };
+  const menuItem = (label, run) => ({ label, run });
+  return {
+    open: () => openMessage(data.id, row),
+    openTab: () => openMailTab(`message:${data.id}`, data.subject || '(No subject)', () => openMessage(data.id, row)),
+    reply: () => composeFromMessage(data.id, 'reply'),
+    replyAll: 'Full recipient headers are not available in this preview.',
+    forward: () => composeFromMessage(data.id, 'forward'),
+    editAsNew: () => composeFromMessage(data.id, 'new'),
+    markRead: data.local ? update('set_read', { read: true }) : null,
+    markUnread: data.local ? update('set_read', { read: false }) : null,
+    star: data.local ? update('set_starred', { starred: !data.starred }) : null,
+    archive: data.local ? update('move', { folder: 'archive' }) : null,
+    delete: data.local ? update('move', { folder: 'trash' }) : null,
+    move: data.local ? state.folders.filter((folder) => folder.key.startsWith('local-') || ['inbox', 'archive', 'trash'].includes(folder.key)).map((folder) => menuItem(folder.label, move(folder))) : null,
+    moveAgain: data.local && lastMove ? { label: lastMove.label, run: move(lastMove) } : null,
+    organize: [menuItem('Create event from email', async () => {
+      const message = await invoke('message', { id: data.id });
+      window.InkwellCalendar.openFromMail({ title: message.subject, notes: message.body });
+    })],
+    saveAs: () => invoke('save_message_text', { id: data.id }),
+    print: () => printMail(data.id),
+  };
+}
+const readerIcons = {
+  reply: 'M10 8V4l-7 7 7 7v-4c5 0 8 1 11 5-1-7-4-11-11-11z',
+  forward: 'M14 8V4l7 7-7 7v-4c-5 0-8 1-11 5 1-7 4-11 11-11z',
+  event: 'M4 6h16v15H4zM8 3v6m8-6v6M4 11h16m-8 2v6m-3-3h6',
+  text: 'M4 5h16M12 5v14m-4 0h8',
+  formatted: 'M4 4h16v16H4zM4 9h16m-11 0v11',
+  images: 'M3 4h18v16H3zM3 17l6-6 4 4 3-3 5 5M16 8h.01',
+  block: 'M3 4h18v16H3zM3 3l18 18',
+  edit: 'M12 5H5v15h15v-7M10 15l1-4 8-8 3 3-8 8z',
+};
+function paintReaderIcon(button, label, glyph) {
+  button.classList.add('reader-icon-button');
+  button.replaceChildren(lineIcon(readerIcons[glyph], 'action-icon'));
+  button.setAttribute('aria-label', label);
+  button.title = label;
+}
+function readerAction(label, glyph, activate) {
+  const button = action(label, activate);
+  paintReaderIcon(button, label, glyph);
+  return button;
 }
 function action(label, activate) {
   const button = element('button', label);
@@ -554,11 +702,58 @@ function setSidebar(collapsed) {
   sidebarToggle.setAttribute('aria-label', collapsed ? 'Expand sidebar' : 'Collapse sidebar');
   sidebarToggle.title = sidebarToggle.getAttribute('aria-label');
 }
+const splitter = $('sidebar-splitter');
+const sidebarMin = 150;
+const sidebarMax = () => Math.min(560, Math.max(sidebarMin, Math.floor(innerWidth * .42)));
+function sizeSidebar(value, persist = false) {
+  const width = Math.max(sidebarMin, Math.min(sidebarMax(), Math.round(value)));
+  document.body.style.setProperty('--sidebar-preferred', `${width}px`);
+  updateSplitter();
+  if (persist) try { localStorage.setItem('inkwell.sidebar.width', String(width)); } catch {}
+}
+function updateSplitter() {
+  splitter.setAttribute('aria-valuemin', String(sidebarMin));
+  splitter.setAttribute('aria-valuemax', String(sidebarMax()));
+  splitter.setAttribute('aria-valuenow', String(Math.round($('workspace-sidebar').getBoundingClientRect().width)));
+}
+let draggingSidebar;
+splitter.onpointerdown = (event) => {
+  if (event.button !== 0) return;
+  const edge = $('workspace-sidebar').getBoundingClientRect().right;
+  draggingSidebar = { id: event.pointerId, delta: edge - event.clientX };
+  splitter.setPointerCapture(event.pointerId);
+  splitter.classList.add('dragging');
+  event.preventDefault();
+};
+splitter.onpointermove = (event) => {
+  if (draggingSidebar?.id === event.pointerId) sizeSidebar(event.clientX + draggingSidebar.delta);
+};
+function finishSidebarDrag(event) {
+  if (draggingSidebar?.id !== event.pointerId) return;
+  draggingSidebar = null;
+  splitter.classList.remove('dragging');
+  sizeSidebar($('workspace-sidebar').getBoundingClientRect().width, true);
+}
+splitter.onpointerup = splitter.onpointercancel = splitter.onlostpointercapture = finishSidebarDrag;
+splitter.onkeydown = (event) => {
+  const width = $('workspace-sidebar').getBoundingClientRect().width;
+  const sizes = { ArrowLeft: width - 12, ArrowRight: width + 12, Home: sidebarMin, End: sidebarMax() };
+  if (!Object.hasOwn(sizes, event.key)) return;
+  event.preventDefault();
+  sizeSidebar(sizes[event.key], true);
+};
+window.addEventListener('resize', updateSplitter);
 let initiallyCollapsed = false;
 try { initiallyCollapsed = (localStorage.getItem('inkwell.sidebar') ?? (innerWidth <= 520 ? 'collapsed' : 'expanded')) === 'collapsed'; } catch {}
 setSidebar(initiallyCollapsed);
+try {
+  const saved = Number(localStorage.getItem('inkwell.sidebar.width'));
+  if (saved >= sidebarMin && saved <= 560) document.body.style.setProperty('--sidebar-preferred', `${saved}px`);
+} catch {}
+updateSplitter();
 sidebarToggle.onclick = () => {
   setSidebar(sidebarToggle.getAttribute('aria-expanded') === 'true');
+  updateSplitter();
   try { localStorage.setItem('inkwell.sidebar', document.body.dataset.sidebar); } catch {}
 };
 function setSyncBusy(busy) {
@@ -570,8 +765,10 @@ function showInboxJob(job) {
   setSyncBusy(job.running);
   syncNotice.hidden = noticeDismissed;
   const counts = `${job.pages} pages scanned, ${job.inserted} messages added`;
-  syncStatus.textContent = job.running ? `Syncing Outlook Inbox: ${counts}` : job.errors.length
-    ? `Inbox sync incomplete: ${counts}. ${job.errors.join(' ')}` : `Outlook Inbox sync complete: ${counts}.`;
+  const folder = job.folder_id ? state.folders.find((f) => f.key === `remote:${job.folder_id}`)?.label || 'selected folder' : null;
+  const label = folder ? `Outlook folder (${folder})` : 'Outlook Inbox';
+  syncStatus.textContent = job.running ? `Syncing ${label}: ${counts}` : job.errors.length
+    ? `${folder ? label : 'Inbox'} sync incomplete: ${counts}. ${job.errors.join(' ')}` : `${label} sync complete: ${counts}.`;
   clearTimeout(syncTimer);
   if (job.running) syncTimer = setTimeout(pollInboxJob, 1000);
   else if (job.inserted && state.view === 'mail') void refresh();
@@ -588,17 +785,20 @@ async function pollInboxJob() {
     syncTimer = setTimeout(pollInboxJob, 2500);
   }
 }
-async function startInboxSync() {
+function remoteFolderId(key) {
+  return /^remote:[1-9]\d*$/.test(key) ? Number(key.slice(7)) : null;
+}
+async function startInboxSync(folderId = null) {
   if (syncButton.disabled) return;
   ++syncRequest;
   clearTimeout(syncTimer);
   setSyncBusy(true);
   noticeDismissed = false;
-  try { showInboxJob(await invoke('start_inbox_job')); }
+  try { showInboxJob(await invoke('start_inbox_job', { folderId })); }
   catch (error) { setSyncBusy(false); syncNotice.hidden = false; syncStatus.textContent = errorMessage(error); }
 }
-syncButton.onclick = startInboxSync;
-wordmark.ondblclick = startInboxSync;
+syncButton.onclick = () => startInboxSync(state.view === 'mail' ? remoteFolderId(state.folder) : null);
+wordmark.ondblclick = () => startInboxSync();
 wordmark.onclick = (event) => { if (event.detail === 0) void startInboxSync(); };
 void pollInboxJob();
 function applyMailFilters() {
@@ -618,8 +818,32 @@ $('search-form').onsubmit = (event) => {
   const scope = $('search-scope').value;
   select(scope === 'workspace' && query ? 'search' : 'mail', state.folder, { query, scope });
 };
-$('previous').onclick = () => { state.offset = Math.max(0, state.offset - pageSize); clearReader(); void load(); };
-$('next').onclick = () => { state.offset += pageSize; clearReader(); void load(); };
+let nextPage = null;
+const mailObserver = new IntersectionObserver((entries) => {
+  if (entries.some((entry) => entry.isIntersecting)) void appendMailPage();
+}, { root: $('index'), rootMargin: '0px 0px 120px 0px' });
+$('retry-mail-page').onclick = appendMailPage;
+async function appendMailPage() {
+  const page = nextPage;
+  if (!page || page.loading) return;
+  page.loading = true;
+  mailObserver.unobserve($('mail-tail'));
+  $('retry-mail-page').hidden = true;
+  $('mail-tail-status').textContent = 'Loading more messages...';
+  try {
+    const result = await invoke('messages', { ...page.args, offset: page.offset });
+    if (page !== nextPage || page.ticket !== state.list) return;
+    $('rows').append(...result.rows.map(mailRow));
+    page.offset += result.rows.length;
+    $('mail-tail-status').textContent = '';
+    if (result.more && result.rows.length) mailObserver.observe($('mail-tail'));
+    else { nextPage = null; $('mail-tail').hidden = true; }
+  } catch (error) {
+    if (page !== nextPage) return;
+    $('mail-tail-status').textContent = errorMessage(error);
+    $('retry-mail-page').hidden = false;
+  } finally { page.loading = false; }
+}
 window.addEventListener('inkwell-draft-saved', () => {
   if (state.view === 'mail' && state.folder === 'drafts') { clearReader(); void load(); }
 });

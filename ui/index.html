@@ -12,6 +12,8 @@
     <script src="drafts.js" defer></script>
     <script src="calendar.js" defer></script>
     <script src="mail-preview.js" defer></script>
+    <link rel="stylesheet" href="mail-menus.css">
+    <script src="mail-menus.js" defer></script>
     <script src="app.js" defer></script>
   </head>
   <body>
@@ -50,20 +52,20 @@
           <button data-view="theme" type="button" aria-pressed="false">Theme Studio</button>
         </nav>
         <nav id="folders" aria-label="Mail folders"></nav>
+        <nav id="unread-folders" aria-label="Unread folders"></nav>
     </aside>
+    <div id="sidebar-splitter" role="separator" aria-label="Resize sidebar" aria-orientation="vertical" aria-controls="workspace-sidebar" tabindex="0"></div>
     <div id="sync-notice" class="notification-bar" hidden>
       <span id="sync-status" role="status"></span>
       <button id="dismiss-sync" type="button" aria-label="Dismiss notification" title="Dismiss notification">&times;</button>
     </div>
     <main>
       <section id="index" aria-labelledby="title">
+        <nav id="mail-tabs" aria-label="Open mail tabs" hidden></nav>
         <div class="view-header"><h1 id="title">Inbox</h1></div>
         <p id="status" role="status"></p>
         <div id="rows"></div>
-        <div id="pages" hidden>
-          <button id="previous" type="button">Previous</button>
-          <button id="next" type="button">Next</button>
-        </div>
+        <div id="mail-tail" hidden><button id="retry-mail-page" type="button" hidden>Retry loading more messages</button><span id="mail-tail-status" role="status"></span></div>
       </section>
       <section id="reader" aria-label="Message reader"><p class="placeholder">Select a message to read it here.</p></section>
     </main>

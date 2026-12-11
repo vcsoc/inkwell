@@ -9,6 +9,7 @@ pub mod calendar;
 mod calendar_recurrence;
 pub mod contacts;
 pub mod drafts;
+pub mod mail_local_actions;
 mod search;
 pub mod vault;
 
@@ -196,6 +197,7 @@ pub struct MessageRow {
     pub unread: bool,
     pub starred: bool,
     pub has_attachments: Option<bool>,
+    pub local: bool,
 }
 #[derive(Serialize)]
 pub struct MessagePage {
@@ -283,6 +285,19 @@ impl Workspace {
             ),
             [],
             folder_row,
+        )
+    }
+
+    /// Show where cached messages from this provider folder are filed without undoing any placement.
+    pub fn cached_folder_placements(&self, id: i64) -> Result<Vec<(String, String, i64)>> {
+        self.collect(
+            "SELECT m.folder, coalesce(l.name,m.folder), count(*)
+            FROM messages m LEFT JOIN local_folders l ON m.folder='local-'||l.id
+            WHERE m.remote_folder_id=? AND m.local_folder_override=1
+                AND (l.id IS NOT NULL OR m.folder IN ('archive','trash','inbox','drafts','sent'))
+            GROUP BY m.folder,l.name ORDER BY count(*) DESC,m.folder",
+            [id],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
         )
     }
 
@@ -406,8 +421,14 @@ impl Workspace {
         } else {
             "NULL"
         };
+        let local_metadata: bool = self.0.query_row("SELECT count(*)=2 FROM pragma_table_info('messages') WHERE name IN ('account_id','remote_key')", [], |r| r.get(0))?;
+        let local = if local_metadata {
+            "account_id IS NULL AND remote_key IS NULL AND remote_folder_id IS NULL AND local_destination_id IS NULL AND folder!='remote'"
+        } else {
+            "0"
+        };
         let sql = format!(
-            "{cte}SELECT id,sender,subject,date,unread,starred,{attachment_status} FROM messages WHERE {clause} ORDER BY {order} LIMIT ? OFFSET ?"
+            "{cte}SELECT id,sender,subject,date,unread,starred,{attachment_status},({local}) FROM messages WHERE {clause} ORDER BY {order} LIMIT ? OFFSET ?"
         );
         let mut statement = self.0.prepare(&sql)?;
         let read = |row: &Row<'_>| {
@@ -419,6 +440,7 @@ impl Workspace {
                 unread: row.get(4)?,
                 starred: row.get(5)?,
                 has_attachments: row.get(6)?,
+                local: row.get(7)?,
             })
         };
         let mut rows: Vec<MessageRow> = statement

@@ -67,7 +67,7 @@ window.InkwellMailPreview = (() => {
     return control;
   }
 
-  function mount(message, body, toolbar, save, isCurrent) {
+  function mount(message, body, toolbar, save, isCurrent, paintIcon) {
     const formatted = preview(message.html_body);
     if (!formatted) return;
     const view = document.createElement('div');
@@ -101,13 +101,14 @@ window.InkwellMailPreview = (() => {
         paint(typeof error === 'string' ? error : 'Could not save the image preference. Try again.');
       }
     });
-    remote.title = 'Loading remote images can tell the sender you opened this email.';
+    remote.setAttribute('aria-describedby', 'reader-image-notice');
+    status.id = 'reader-image-notice';
     actions.append(format, remote);
 
     function paint(notice) {
-      format.textContent = showFormatted ? 'Show plain text' : 'Show formatted email';
+      paintIcon(format, showFormatted ? 'Show plain text' : 'Show formatted email', showFormatted ? 'text' : 'formatted');
       format.disabled = remote.disabled = busy;
-      remote.textContent = allow ? 'Block remote content' : 'Load remote content';
+      paintIcon(remote, allow ? 'Block remote content' : 'Load remote content', allow ? 'block' : 'images');
       remote.hidden = !showFormatted || !formatted.images.length;
       body.hidden = showFormatted;
       view.hidden = !showFormatted;

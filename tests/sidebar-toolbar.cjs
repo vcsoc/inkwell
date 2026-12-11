@@ -37,7 +37,13 @@ const { app } = require('../src-tauri/tauri.conf.json');
             { key: 'remote:8', label: 'Inbox', account: 'work@example.test', role: 'inbox', unread: 5486 },
             { key: 'remote:92', label: 'Projects/Receipts', account: 'other@example.test' },
           ];
-          case 'messages': f.messages.push(args); return { rows: [], more: false };
+          case 'messages': {
+            f.messages.push(args);
+            if (!f.paginate) return { rows: [], more: false };
+            const count = args.offset ? 3 : 50;
+            return { rows: Array.from({ length: count }, (_, i) => ({ id: 1 + args.offset + i, sender: 'Fixture', subject: `Message ${1 + args.offset + i}`, date: '2026-01-01' })), more: !args.offset };
+          }
+          case 'cached_folder_placements': return args.id === 371 ? [['local-92', 'Notes', 9]] : [];
           case 'inbox_job_status': return f.job;
           case 'start_inbox_job':
             f.starts++;
@@ -56,7 +62,7 @@ const { app } = require('../src-tauri/tauri.conf.json');
     const other = folders.getByRole('group', { name: 'other@example.test', exact: true });
     const within = (group, name) => group.getByRole('button', { name, exact: true });
     const waitFolder = (key) => page.waitForFunction((id) => window.fixture.messages.at(-1)?.folder === id, key);
-    const section = (label) => page.locator('.section-heading .section-label').filter({ hasText: label });
+    const section = (label) => page.locator('#workspace-heading .section-label, #folders .section-label').filter({ hasText: label });
 
     await waitFolder('inbox');
     for (const [label, hidden, toggle] of [
@@ -79,6 +85,25 @@ const { app } = require('../src-tauri/tauri.conf.json');
     const workInbox = within(work, 'Inbox');
     assert.equal(await work.getByRole('button', { name: 'Inbox', exact: true }).locator('.glyph-inbox').count(), 1);
     assert.equal(await workInbox.locator('.folder-count').textContent(), '5486');
+    const unread = page.getByRole('navigation', { name: 'Unread folders', exact: true });
+    assert.equal(await unread.getByRole('button', { name: 'Receipts', exact: true }).count(), 1);
+    assert.equal(await unread.getByRole('button', { name: 'Notes', exact: true }).count(), 0);
+    await workInbox.click({ button: 'right' });
+    await page.getByRole('menu', { name: 'Folder actions' }).getByRole('menuitem', { name: 'Properties' }).click();
+    await page.getByRole('dialog', { name: 'Folder Properties' }).getByRole('button', { name: 'Close' }).click();
+    const sidebar = page.locator('#workspace-sidebar');
+    const oldWidth = (await sidebar.boundingBox()).width;
+    const splitter = page.getByRole('separator', { name: 'Resize sidebar' });
+    const edge = await splitter.boundingBox();
+    await page.mouse.move(edge.x + 3, 440);
+    await page.mouse.down();
+    await page.mouse.move(edge.x + 53, 440, { steps: 5 });
+    await page.mouse.up();
+    const newWidth = (await sidebar.boundingBox()).width;
+    assert.ok(newWidth >= oldWidth + 45);
+    await page.reload();
+    await workInbox.waitFor();
+    assert.equal((await sidebar.boundingBox()).width, newWidth);
     assert.equal(await folders.evaluate((el) => getComputedStyle(el).backgroundColor), 'rgb(37, 37, 38)');
     const projects = within(work, 'Projects');
     await projects.click();
@@ -97,16 +122,19 @@ const { app } = require('../src-tauri/tauri.conf.json');
     const receipts = within(work, 'Receipts');
     await receipts.click();
     await waitFolder('remote:371');
+    await button('View 9 cached in Local folders / Notes').waitFor();
     assert.equal(await receipts.getAttribute('aria-current'), 'true');
     assert.equal(await receipts.locator('.nav-label').isVisible(), false);
     await page.setViewportSize({ width: 390, height: 740 });
     assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), 390);
     await page.setViewportSize({ width: 1280, height: 800 });
 
-    for (const control of ['Search', 'Clear', 'Compose', 'Sync Outlook Inbox', 'Refresh']) {
+    for (const control of ['Search', 'Clear', 'Compose', 'Refresh']) {
       assert.equal(await button(control).locator('svg[aria-hidden=true]').count(), 1);
       assert.ok(await button(control).getAttribute('title'));
     }
+    assert.equal(await page.locator('#sync-inbox svg').count(), 1);
+    assert.equal(await page.locator('#sync-inbox').getAttribute('aria-label'), 'Sync this Outlook folder');
     const sort = page.getByLabel('Mail order');
     const newest = await page.locator('#mail-sort path').getAttribute('d');
     await sort.selectOption('oldest');
@@ -122,7 +150,7 @@ const { app } = require('../src-tauri/tauri.conf.json');
     assert.equal(await page.locator('#mail-sort path').getAttribute('d'), newest);
 
     const wordmark = button('Inkwell: Sync Outlook Inbox');
-    const sync = button('Sync Outlook Inbox');
+    const sync = page.locator('#sync-inbox');
     assert.match(await wordmark.getAttribute('title'), /Double-click/);
     await wordmark.click();
     assert.equal(await page.evaluate(() => window.fixture.starts), 0);
@@ -141,6 +169,16 @@ const { app } = require('../src-tauri/tauri.conf.json');
     assert.equal(await sync.isEnabled(), true);
     await sync.click();
     await page.waitForFunction(() => window.fixture.starts === 3);
+    await page.evaluate(() => { window.fixture.paginate = true; });
+    await folder('Inbox').first().click();
+    await page.locator('.mail-row').nth(49).waitFor();
+    assert.equal(await page.locator('.mail-row').count(), 50);
+    await page.locator('#index').evaluate((el) => { el.scrollTop = el.scrollHeight; });
+    await page.locator('.mail-row').nth(52).waitFor();
+    assert.equal(await page.locator('.mail-row').count(), 53);
+    await page.locator('.mail-row').last().press('Shift+F10');
+    await page.getByRole('menu', { name: 'Message actions' }).waitFor();
+    await page.keyboard.press('Escape');
     assert.deepEqual(errors, []);
     console.log('Sidebar and toolbar passed: nested IDs, disclosures, icon rail, sort/reset, Outlook sync and failures.');
   } finally {
