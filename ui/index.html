@@ -16,27 +16,33 @@
   </head>
   <body>
     <div class="brand-cell">
-      <div class="wordmark"><span class="wordmark-name">inkwell</span><span class="wordmark-mark">&reg;</span></div>
+      <button class="wordmark" id="wordmark-sync" type="button" aria-label="Inkwell: Sync Outlook Inbox" title="Double-click to sync Outlook Inbox (Enter or Space with keyboard)"><span class="wordmark-name">inkwell</span><span class="wordmark-mark">&reg;</span></button>
     </div>
     <header class="masthead">
       <button id="toggle-sidebar" type="button" aria-controls="workspace-sidebar" aria-expanded="true" aria-label="Collapse sidebar" title="Collapse sidebar">&#9776;</button>
       <form id="search-form" role="search">
         <input type="search" id="search" aria-label="Search workspace" placeholder="Search workspace" maxlength="200">
         <select id="search-scope" aria-label="Search scope"><option value="workspace">Workspace</option><option value="all">All mail</option><option value="folder">This folder</option><option value="subfolders">Include subfolders</option></select>
-        <button type="submit">Search</button>
+        <button id="submit-search" class="toolbar-icon" type="submit" aria-label="Search" title="Search"></button>
       </form>
       <form id="mail-filters" aria-label="Mail filters" class="mail-filters">
         <label class="filter-toggle"><input name="unread" type="checkbox"> Unread</label>
         <label class="filter-toggle"><input name="starred" type="checkbox"> Starred</label>
         <label>From <input name="from" type="date" aria-label="Mail from date"></label>
         <label>To <input name="to" type="date" aria-label="Mail to date"></label>
-        <select name="order" aria-label="Mail order"><option value="newest">Newest first</option><option value="oldest">Oldest first</option></select>
-        <button type="reset">Clear</button>
+        <label id="mail-sort" class="toolbar-icon" title="Sort mail: Newest first">
+          <select name="order" aria-label="Mail order" title="Sort mail: Newest first"><option value="newest">Newest first</option><option value="oldest">Oldest first</option></select>
+        </label>
+        <button id="clear-mail-filters" class="toolbar-icon" type="reset" aria-label="Clear" title="Clear mail filters and reset sort"></button>
       </form>
-      <div class="theme-actions"><button id="new-draft" class="primary" type="button">Compose</button><button id="sync-inbox" type="button" title="Import Outlook Inbox mail that is not already cached">Sync Outlook Inbox</button><button id="refresh" type="button" title="Reload local workspace data">Refresh</button></div>
+      <div class="theme-actions" role="group" aria-label="Workspace actions">
+        <button id="new-draft" class="toolbar-icon primary" type="button" aria-label="Compose" title="Compose"></button>
+        <button id="sync-inbox" class="toolbar-icon" type="button" aria-label="Sync Outlook Inbox" title="Sync Outlook Inbox: import mail that is not already cached"></button>
+        <button id="refresh" class="toolbar-icon" type="button" aria-label="Refresh" title="Refresh local workspace data"></button>
+      </div>
     </header>
     <aside id="workspace-sidebar" aria-label="Workspace navigation">
-        <div class="section-label">WORKSPACE</div>
+        <div id="workspace-heading"></div>
         <nav id="sections" aria-label="Workspace sections">
           <button data-view="mail" type="button" aria-pressed="true">Mail</button>
           <button data-view="calendar" type="button" aria-pressed="false">Calendar</button>
@@ -64,10 +70,26 @@
     <dialog id="event-dialog" aria-labelledby="event-title">
       <form id="event-form">
         <h2 id="event-title">New event</h2>
+        <p class="metadata" id="event-calendar-info"></p>
         <label>Title<input name="title" required maxlength="200"></label>
         <label class="inline-check"><input type="checkbox" name="all_day"> All day</label>
         <label>Starts<input name="start" type="datetime-local" required></label>
         <label>Ends (exclusive for all-day events)<input name="end" type="datetime-local" required></label>
+        <label>Repeats<select name="frequency" aria-label="Repeats"><option value="none">Does not repeat</option><option value="daily">Daily</option><option value="weekly">Weekly</option><option value="monthly">Monthly</option><option value="yearly">Yearly</option></select></label>
+        <div id="event-repeat-options" hidden>
+          <label>Repeat interval<input name="interval" type="number" min="1" max="365" value="1"></label>
+          <label>Maximum occurrences<input name="count" type="number" min="1" max="1000" value="10"></label>
+          <label>Stop after this date (optional)<input name="until" type="date"></label>
+          <fieldset id="event-repeat-days" hidden><legend>Repeat on (optional)</legend>
+            <label class="inline-check"><input type="checkbox" name="weekday" value="MO"> Mon</label>
+            <label class="inline-check"><input type="checkbox" name="weekday" value="TU"> Tue</label>
+            <label class="inline-check"><input type="checkbox" name="weekday" value="WE"> Wed</label>
+            <label class="inline-check"><input type="checkbox" name="weekday" value="TH"> Thu</label>
+            <label class="inline-check"><input type="checkbox" name="weekday" value="FR"> Fri</label>
+            <label class="inline-check"><input type="checkbox" name="weekday" value="SA"> Sat</label>
+            <label class="inline-check"><input type="checkbox" name="weekday" value="SU"> Sun</label>
+          </fieldset>
+        </div>
         <label>Location<input name="location" maxlength="500"></label>
         <label>Notes<textarea name="notes" rows="4" maxlength="10000"></textarea></label>
         <p id="event-status" role="status"></p>

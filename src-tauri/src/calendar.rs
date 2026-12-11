@@ -1,6 +1,7 @@
+pub use crate::calendar_recurrence::{Frequency, Recurrence};
 use crate::{StoreError, Workspace};
 use chrono::{DateTime, Datelike, NaiveDate, Utc};
-use rusqlite::{TransactionBehavior, params, types::Type};
+use rusqlite::{Row, TransactionBehavior, params, types::Type};
 use serde::{Deserialize, Serialize};
 use std::{io, time::SystemTime};
 
@@ -10,9 +11,13 @@ pub struct Event {
     #[serde(flatten)]
     pub fields: EventFields,
     pub editable: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub series_start: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub series_end: Option<String>,
 }
 
-#[derive(Deserialize, Serialize)]
+#[derive(Clone, Deserialize, Serialize, PartialEq, Eq)]
 pub struct EventFields {
     pub title: String,
     pub start: String,
@@ -20,52 +25,117 @@ pub struct EventFields {
     pub location: String,
     pub notes: String,
     pub all_day: bool,
+    #[serde(default = "utc_zone")]
+    pub timezone: String,
+    #[serde(default)]
+    pub recurrence: Recurrence,
 }
 
-const LOCAL: &str = "provider_account_id IS NULL AND provider_event_id IS NULL AND provider_calendar_id IS NULL AND CASE WHEN json_valid(recurrence) THEN COALESCE(json_extract(recurrence,'$.frequency'),'none')='none' ELSE 0 END AND NOT EXISTS (SELECT 1 FROM settings WHERE key='provider_sync_account')";
-const CONFLICT: &str = "This event changed or belongs to a connected calendar. Use the legacy app for connected or recurring events.";
+fn utc_zone() -> String {
+    "UTC".into()
+}
+const LOCAL: &str = "provider_account_id IS NULL AND provider_event_id IS NULL AND provider_calendar_id IS NULL AND NOT EXISTS (SELECT 1 FROM settings WHERE key='provider_sync_account')";
+const CONFLICT: &str = "This event changed or belongs to a connected calendar. Refresh, or manage connected events in the legacy app.";
+const FIELDS: &str = "title,start,end,location,notes,all_day,timezone,recurrence";
+const PERSONAL_SCHEMA: &str = "CREATE TABLE IF NOT EXISTS preview_personal_events (
+    id INTEGER PRIMARY KEY AUTOINCREMENT, title TEXT NOT NULL, start TEXT NOT NULL, end TEXT NOT NULL,
+    location TEXT NOT NULL, notes TEXT NOT NULL, all_day INTEGER NOT NULL, timezone TEXT NOT NULL, recurrence TEXT NOT NULL
+)";
+
+fn event_row(row: &Row<'_>) -> rusqlite::Result<Event> {
+    let raw: String = row.get(8)?;
+    let recurrence = serde_json::from_str(&raw);
+    let timezone: String = row.get(7)?;
+    let editable =
+        row.get::<_, bool>(9)? && recurrence.is_ok() && timezone.parse::<chrono_tz::Tz>().is_ok();
+    Ok(Event {
+        id: row.get(0)?,
+        fields: EventFields {
+            title: row.get(1)?,
+            start: row.get(2)?,
+            end: row.get(3)?,
+            location: row.get(4)?,
+            notes: row.get(5)?,
+            all_day: row.get(6)?,
+            timezone,
+            recurrence: recurrence.unwrap_or_default(),
+        },
+        editable,
+        series_start: None,
+        series_end: None,
+    })
+}
 
 impl Workspace {
     pub fn events(&self, start: Option<&str>, end: Option<&str>) -> rusqlite::Result<Vec<Event>> {
-        let sql = format!(
-            "SELECT id,title,start,end,location,notes,all_day,({LOCAL}) FROM events WHERE (provider_calendar_id IS NULL OR EXISTS (SELECT 1 FROM outlook_calendars WHERE id=events.provider_calendar_id AND selected=1 AND removed=0)) AND (?1 IS NULL OR substr(end,1,10)>=?1) AND (?2 IS NULL OR substr(start,1,10)<?2) ORDER BY start,id"
+        let has_personal: bool = self.0.query_row(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name='preview_personal_events')", [], |r| r.get(0),
+        )?;
+        let date_filter = "(?1 IS NULL OR substr(end,1,10)>=?1 OR CASE WHEN json_valid(recurrence) THEN json_extract(recurrence,'$.frequency')<>'none' ELSE 0 END) AND (?2 IS NULL OR substr(start,1,10)<?2)";
+        let mut sql = format!(
+            "SELECT id,{FIELDS},({LOCAL}) FROM events WHERE (provider_calendar_id IS NULL OR EXISTS (SELECT 1 FROM outlook_calendars WHERE id=events.provider_calendar_id AND selected=1 AND removed=0)) AND {date_filter}"
         );
-        self.collect(&sql, params![start, end], |r| {
-            Ok(Event {
-                id: r.get(0)?,
-                fields: EventFields {
-                    title: r.get(1)?,
-                    start: r.get(2)?,
-                    end: r.get(3)?,
-                    location: r.get(4)?,
-                    notes: r.get(5)?,
-                    all_day: r.get(6)?,
-                },
-                editable: r.get(7)?,
-            })
-        })
+        if has_personal {
+            sql.push_str(&format!(
+                " UNION ALL SELECT -id,{FIELDS},1 FROM preview_personal_events WHERE {date_filter}"
+            ));
+        }
+        sql.push_str(" ORDER BY start,id");
+        let mut records = self.collect(&sql, params![start, end], event_row)?;
+        if start.is_none() && end.is_none() {
+            return Ok(records);
+        }
+        let mut expanded = Vec::new();
+        for event in records.drain(..) {
+            if event.fields.recurrence.frequency == Frequency::None {
+                expanded.push(event);
+                continue;
+            }
+            for (when, finish) in series(&event.fields).unwrap_or_default() {
+                let day = when.format("%Y-%m-%d").to_string();
+                let last = finish.format("%Y-%m-%d").to_string();
+                if start.is_some_and(|bound| last.as_str() < bound)
+                    || end.is_some_and(|bound| day.as_str() >= bound)
+                {
+                    continue;
+                }
+                if expanded.len() >= 5000 {
+                    return Err(rusqlite::Error::InvalidQuery);
+                }
+                let mut fields = event.fields.clone();
+                fields.start = when.to_rfc3339();
+                fields.end = finish.to_rfc3339();
+                expanded.push(Event {
+                    id: event.id,
+                    fields,
+                    editable: event.editable,
+                    series_start: Some(event.fields.start.clone()),
+                    series_end: Some(event.fields.end.clone()),
+                });
+            }
+        }
+        expanded.sort_by(|a, b| (&a.fields.start, a.id).cmp(&(&b.fields.start, b.id)));
+        Ok(expanded)
     }
-    /// Export the calendar's visible cached events, without expanding or encoding recurrence.
+    /// Export occurrences explicitly to retain exact civil dates and DST-adjusted times.
     pub fn export_calendar_ics(&self) -> rusqlite::Result<String> {
         let stamp = DateTime::<Utc>::from(SystemTime::now()).format("%Y%m%dT%H%M%SZ");
         let mut output =
             String::from("BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//inkwell//Calendar//EN\r\n");
         for Event { id, fields, .. } in self.events(None, None)? {
-            let (start, end) = export_dates(id, &fields)?;
-            output.push_str("BEGIN:VEVENT\r\n");
-            push_content_line(&mut output, &format!("UID:inkwell-{id}@localhost"));
-            push_content_line(&mut output, &format!("DTSTAMP:{stamp}"));
-            let value_type = if fields.all_day { ";VALUE=DATE" } else { "" };
-            push_content_line(&mut output, &format!("DTSTART{value_type}:{start}"));
-            push_content_line(&mut output, &format!("DTEND{value_type}:{end}"));
-            for (name, value) in [
-                ("SUMMARY", &fields.title),
-                ("LOCATION", &fields.location),
-                ("DESCRIPTION", &fields.notes),
-            ] {
-                push_content_line(&mut output, &format!("{name}:{}", escape_text(value)));
+            if fields.recurrence.frequency == Frequency::None {
+                write_ics_event(&mut output, id, &format!("inkwell-{id}"), &fields, &stamp)?;
+            } else {
+                for (when, finish) in series(&fields).unwrap_or_default() {
+                    let uid = format!("inkwell-{id}-{}", when.timestamp());
+                    let occurrence = EventFields {
+                        start: when.to_rfc3339(),
+                        end: finish.to_rfc3339(),
+                        ..fields.clone()
+                    };
+                    write_ics_event(&mut output, id, &uid, &occurrence, &stamp)?;
+                }
             }
-            output.push_str("END:VEVENT\r\n");
         }
         output.push_str("END:VCALENDAR\r\n");
         Ok(output)
@@ -80,28 +150,24 @@ impl Workspace {
         prior: Option<EventFields>,
         fields: EventFields,
     ) -> Result<i64, StoreError> {
-        use chrono::{Datelike, Duration, Utc};
-        let parse = |value: &str| {
-            if fields.all_day {
-                chrono::NaiveDate::parse_from_str(value, "%Y-%m-%d")
-                    .ok()
-                    .and_then(|day| day.and_hms_opt(0, 0, 0))
-                    .map(|time| time.and_utc())
-            } else {
-                chrono::DateTime::parse_from_rfc3339(value)
-                    .ok()
-                    .map(|time| time.with_timezone(&Utc))
-            }
-        };
-        let times = parse(&fields.start)
-            .zip(parse(&fields.end))
-            .filter(|(start, end)| {
-                (1970..=2100).contains(&start.year())
-                    && end > start
-                    && *end - *start <= Duration::days(366)
-            });
-        let (start, end) = times.ok_or(StoreError::Invalid("Enter valid event dates, with an end after the start and a duration of at most 366 days."))?;
-        let (start, end) = (start.to_rfc3339(), end.to_rfc3339());
+        let (start, end) = validated_dates(&fields)?;
+        self.save_event(id, prior, fields, start, end, false)
+    }
+
+    pub fn create_personal_event(&mut self, fields: EventFields) -> Result<i64, StoreError> {
+        let (start, end) = validated_dates(&fields)?;
+        self.save_event(None, None, fields, start, end, true)
+    }
+
+    fn save_event(
+        &mut self,
+        id: Option<i64>,
+        prior: Option<EventFields>,
+        mut fields: EventFields,
+        start: DateTime<Utc>,
+        end: DateTime<Utc>,
+        personal: bool,
+    ) -> Result<i64, StoreError> {
         let title = fields.title.trim();
         if title.is_empty()
             || title.chars().count() > 200
@@ -112,14 +178,62 @@ impl Workspace {
                 "Enter a title and an end after the start, within the field limits.",
             ));
         }
+        if fields.all_day {
+            fields.timezone = utc_zone();
+        }
+        if fields.timezone.parse::<chrono_tz::Tz>().is_err()
+            || fields
+                .recurrence
+                .occurrences(start, end, &fields.timezone, fields.all_day)
+                .is_none_or(|items| items.is_empty())
+        {
+            return Err(StoreError::Invalid(
+                "Enter a valid repeat pattern, interval, count and end date.",
+            ));
+        }
+        let recurrence = serde_json::to_string(&fields.recurrence)
+            .map_err(|_| StoreError::Invalid("Invalid recurrence."))?;
+        let start = start.to_rfc3339();
+        let end = end.to_rfc3339();
         let tx = self
             .0
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let own_table = personal || id.is_some_and(|id| id < 0);
+        if own_table {
+            tx.execute_batch(PERSONAL_SCHEMA)?;
+        }
+        let table = if own_table {
+            "preview_personal_events"
+        } else {
+            "events"
+        };
         let id = if let Some(id) = id {
-            let prior = prior.ok_or(StoreError::Invalid(CONFLICT))?;
+            let stored_id = check_prior(&tx, id, prior.as_ref())?;
             let sql = format!(
-                "UPDATE events SET title=?,start=?,end=?,location=?,notes=?,all_day=?,timezone='UTC' WHERE id=? AND title=? AND start=? AND end=? AND location=? AND notes=? AND all_day=? AND ({LOCAL})"
+                "UPDATE {table} SET title=?,start=?,end=?,location=?,notes=?,all_day=?,timezone=?,recurrence=? WHERE id=?"
             );
+            tx.execute(
+                &sql,
+                params![
+                    title,
+                    start,
+                    end,
+                    fields.location,
+                    fields.notes,
+                    fields.all_day,
+                    fields.timezone,
+                    recurrence,
+                    stored_id
+                ],
+            )?;
+            id
+        } else {
+            let guard = if own_table {
+                ""
+            } else {
+                " WHERE NOT EXISTS (SELECT 1 FROM settings WHERE key='provider_sync_account')"
+            };
+            let sql = format!("INSERT INTO {table}({FIELDS}) SELECT ?,?,?,?,?,?,?,?{guard}");
             if tx.execute(
                 &sql,
                 params![
@@ -129,22 +243,15 @@ impl Workspace {
                     fields.location,
                     fields.notes,
                     fields.all_day,
-                    id,
-                    prior.title,
-                    prior.start,
-                    prior.end,
-                    prior.location,
-                    prior.notes,
-                    prior.all_day
+                    fields.timezone,
+                    recurrence
                 ],
             )? != 1
             {
                 return Err(StoreError::Invalid(CONFLICT));
             }
-            id
-        } else {
-            if tx.execute("INSERT INTO events(title,start,end,location,notes,all_day,timezone) SELECT ?,?,?,?,?,?,'UTC' WHERE NOT EXISTS (SELECT 1 FROM settings WHERE key='provider_sync_account')", params![title,start,end,fields.location,fields.notes,fields.all_day])? != 1 { return Err(StoreError::Invalid(CONFLICT)); }
-            tx.last_insert_rowid()
+            let row = tx.last_insert_rowid();
+            if own_table { -row } else { row }
         };
         tx.commit()?;
         Ok(id)
@@ -153,28 +260,97 @@ impl Workspace {
         let tx = self
             .0
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let sql = format!(
-            "DELETE FROM events WHERE id=? AND title=? AND start=? AND end=? AND location=? AND notes=? AND all_day=? AND ({LOCAL})"
-        );
-        if tx.execute(
-            &sql,
-            params![
-                id,
-                prior.title,
-                prior.start,
-                prior.end,
-                prior.location,
-                prior.notes,
-                prior.all_day
-            ],
-        )? != 1
-        {
-            return Err(StoreError::Invalid(CONFLICT));
+        if id < 0 {
+            tx.execute_batch(PERSONAL_SCHEMA)?;
         }
-        tx.execute("DELETE FROM settings WHERE (key LIKE 'calendar-import:%' OR key LIKE 'calendar-reminder:%') AND CASE WHEN json_valid(value) THEN json_extract(value,'$.event_id') END=?", [id])?;
+        let stored_id = check_prior(&tx, id, Some(&prior))?;
+        if id < 0 {
+            tx.execute(
+                "DELETE FROM preview_personal_events WHERE id=?",
+                [stored_id],
+            )?;
+        } else {
+            tx.execute("DELETE FROM events WHERE id=?", [stored_id])?;
+            tx.execute("DELETE FROM settings WHERE (key LIKE 'calendar-import:%' OR key LIKE 'calendar-reminder:%') AND CASE WHEN json_valid(value) THEN json_extract(value,'$.event_id') END=?", [id])?;
+        }
         tx.commit()?;
         Ok(())
     }
+}
+
+fn check_prior(
+    tx: &rusqlite::Transaction<'_>,
+    id: i64,
+    prior: Option<&EventFields>,
+) -> Result<i64, StoreError> {
+    use rusqlite::OptionalExtension;
+    let (table, editable, stored_id) = if id < 0 {
+        (
+            "preview_personal_events",
+            "1",
+            id.checked_neg().ok_or(StoreError::Invalid(CONFLICT))?,
+        )
+    } else {
+        ("events", LOCAL, id)
+    };
+    let sql = format!("SELECT id,{FIELDS},({editable}) FROM {table} WHERE id=?");
+    let found = tx.query_row(&sql, [stored_id], event_row).optional()?;
+    if !found.is_some_and(|event| event.editable && Some(&event.fields) == prior) {
+        return Err(StoreError::Invalid(CONFLICT));
+    }
+    Ok(stored_id)
+}
+
+fn event_date(value: &str, all_day: bool) -> Option<DateTime<Utc>> {
+    if all_day && let Ok(date) = NaiveDate::parse_from_str(value, "%Y-%m-%d") {
+        return Some(date.and_hms_opt(0, 0, 0)?.and_utc());
+    }
+    let time = DateTime::parse_from_rfc3339(value).ok()?;
+    if all_day {
+        Some(time.date_naive().and_hms_opt(0, 0, 0)?.and_utc())
+    } else {
+        Some(time.to_utc())
+    }
+}
+
+fn validated_dates(fields: &EventFields) -> Result<(DateTime<Utc>, DateTime<Utc>), StoreError> {
+    event_date(&fields.start, fields.all_day).zip(event_date(&fields.end, fields.all_day))
+        .filter(|(start, end)| (1970..=2100).contains(&start.year()) && end > start && *end - *start <= chrono::Duration::days(366))
+        .ok_or(StoreError::Invalid("Enter valid event dates, with an end after the start and a duration of at most 366 days."))
+}
+
+fn series(fields: &EventFields) -> Option<Vec<(DateTime<Utc>, DateTime<Utc>)>> {
+    fields.recurrence.occurrences(
+        event_date(&fields.start, fields.all_day)?,
+        event_date(&fields.end, fields.all_day)?,
+        &fields.timezone,
+        fields.all_day,
+    )
+}
+
+fn write_ics_event(
+    output: &mut String,
+    id: i64,
+    uid: &str,
+    fields: &EventFields,
+    stamp: &impl std::fmt::Display,
+) -> rusqlite::Result<()> {
+    let (start, end) = export_dates(id, fields)?;
+    output.push_str("BEGIN:VEVENT\r\n");
+    push_content_line(output, &format!("UID:{uid}@localhost"));
+    push_content_line(output, &format!("DTSTAMP:{stamp}"));
+    let value_type = if fields.all_day { ";VALUE=DATE" } else { "" };
+    push_content_line(output, &format!("DTSTART{value_type}:{start}"));
+    push_content_line(output, &format!("DTEND{value_type}:{end}"));
+    for (name, value) in [
+        ("SUMMARY", &fields.title),
+        ("LOCATION", &fields.location),
+        ("DESCRIPTION", &fields.notes),
+    ] {
+        push_content_line(output, &format!("{name}:{}", escape_text(value)));
+    }
+    output.push_str("END:VEVENT\r\n");
+    Ok(())
 }
 
 fn export_dates(id: i64, fields: &EventFields) -> rusqlite::Result<(String, String)> {

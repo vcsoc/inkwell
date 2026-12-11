@@ -252,6 +252,8 @@ fn reads_bookmarked_folders_and_existing_wal_without_mutating_the_store() {
         location: "Here".into(),
         notes: "".into(),
         all_day: true,
+        timezone: "UTC".into(),
+        recurrence: Default::default(),
     };
     let id = calendar.save_local_event(None, None, fields()).unwrap();
     let ics = db.export_calendar_ics().unwrap();
@@ -273,6 +275,66 @@ fn reads_bookmarked_folders_and_existing_wal_without_mutating_the_store() {
     assert!(calendar.save_local_event(None, None, fields()).is_err());
     assert!(calendar.delete_local_event(id, event.fields).is_err());
     assert!(!db.events(None, None).unwrap()[1].editable);
+    let mut personal = fields();
+    personal.title = "Personal recurrence".into();
+    personal.recurrence.frequency = inkwell_tauri::calendar::Frequency::Weekly;
+    personal.recurrence.count = 3;
+    let personal_id = calendar.create_personal_event(personal).unwrap();
+    assert!(personal_id < 0);
+    assert_eq!(
+        db.workspace_results("Personal recurrence").unwrap().events[0].target,
+        "2026-01-03"
+    );
+    let visible = db.events(Some("2026-01-09"), Some("2026-01-22")).unwrap();
+    let starts: Vec<_> = visible
+        .iter()
+        .map(|event| &event.fields.start[..10])
+        .collect();
+    assert_eq!(starts, ["2026-01-10", "2026-01-17"]);
+    assert!(
+        visible
+            .iter()
+            .all(|event| event.id == personal_id && event.editable)
+    );
+    assert_eq!(
+        visible[1].series_start.as_deref(),
+        Some("2026-01-03T00:00:00+00:00")
+    );
+    let prior = db
+        .events(None, None)
+        .unwrap()
+        .into_iter()
+        .find(|event| event.id == personal_id)
+        .unwrap()
+        .fields;
+    let mut amended = fields();
+    amended.title = "Edited personal event".into();
+    assert!(
+        calendar
+            .save_local_event(Some(personal_id), Some(prior.clone()), amended)
+            .is_ok()
+    );
+    assert!(calendar.delete_local_event(personal_id, prior).is_err());
+    let saved = db
+        .events(None, None)
+        .unwrap()
+        .into_iter()
+        .find(|event| event.id == personal_id)
+        .unwrap();
+    assert_eq!(saved.fields.title, "Edited personal event");
+    assert_eq!(
+        saved.fields.recurrence.frequency,
+        inkwell_tauri::calendar::Frequency::None
+    );
+    calendar
+        .delete_local_event(personal_id, saved.fields)
+        .unwrap();
+    assert!(
+        !db.events(None, None)
+            .unwrap()
+            .iter()
+            .any(|event| event.id == personal_id)
+    );
     writer.execute("DELETE FROM settings", []).unwrap();
     let event = db.events(None, None).unwrap().pop().unwrap();
     calendar.delete_local_event(id, event.fields).unwrap();

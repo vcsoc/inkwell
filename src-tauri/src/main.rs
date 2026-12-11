@@ -270,8 +270,16 @@ async fn save_local_event(
     id: Option<i64>,
     prior: Option<EventFields>,
     fields: EventFields,
+    personal: Option<bool>,
 ) -> Result<i64, String> {
-    calendar_write(move |db| db.save_local_event(id, prior, fields)).await
+    calendar_write(move |db| {
+        if personal == Some(true) && id.is_none() && prior.is_none() {
+            db.create_personal_event(fields)
+        } else {
+            db.save_local_event(id, prior, fields)
+        }
+    })
+    .await
 }
 #[tauri::command]
 async fn delete_local_event(id: i64, prior: EventFields) -> Result<(), String> {

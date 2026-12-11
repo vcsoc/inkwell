@@ -31,36 +31,124 @@ const navPaths = {
   trash: 'M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13m-8 4v5m4-5v5',
   folder: 'M3 7V5h6l2 2h10v13H3z',
 };
-function decorateNavigation(row, label, key) {
+function lineIcon(d, className) {
   const ns = 'http://www.w3.org/2000/svg';
   const icon = document.createElementNS(ns, 'svg');
   const path = document.createElementNS(ns, 'path');
   icon.setAttribute('viewBox', '0 0 24 24');
   icon.setAttribute('aria-hidden', 'true');
-  icon.classList.add('nav-icon');
-  path.setAttribute('d', Object.hasOwn(navPaths, key) ? navPaths[key] : navPaths.folder);
+  icon.setAttribute('focusable', 'false');
+  icon.classList.add(className);
+  path.setAttribute('d', d);
   icon.append(path);
+  return icon;
+}
+function decorateNavigation(row, label, key) {
+  const icon = lineIcon(Object.hasOwn(navPaths, key) ? navPaths[key] : navPaths.folder, 'nav-icon');
   row.classList.add('nav-item');
   row.setAttribute('aria-label', label);
   row.title = label;
   row.replaceChildren(icon, element('span', label, 'nav-label'));
 }
+const closedNavigation = new Set();
+const folderRows = new Map();
+let disclosureId = 0;
+function disclosure(key, label, target, button = element('button')) {
+  button.classList.add('navigation-disclosure');
+  button.type = 'button';
+  if (!target.id) target.id = `navigation-group-${++disclosureId}`;
+  button.setAttribute('aria-controls', target.id);
+  button.append(lineIcon('m9 5 7 7-7 7', 'nav-icon'));
+  function setOpen(open) {
+    if (open) closedNavigation.delete(key);
+    else closedNavigation.add(key);
+    target.hidden = !open;
+    button.setAttribute('aria-expanded', String(open));
+    button.setAttribute('aria-label', `${open ? 'Collapse' : 'Expand'} ${label}`);
+    button.title = button.getAttribute('aria-label');
+  }
+  setOpen(!closedNavigation.has(key));
+  button.onclick = () => setOpen(target.hidden);
+  return { button, open: () => setOpen(true) };
+}
+function sectionHeading(key, label, target) {
+  const heading = element('h2', null, 'section-heading');
+  const caption = element('span', label, 'section-label');
+  caption.title = `Double-click to expand or collapse ${label}`;
+  const control = disclosure(key, label, target);
+  heading.append(caption, control.button);
+  heading.ondblclick = (event) => {
+    if (!control.button.contains(event.target)) control.button.click();
+  };
+  return { heading, open: control.open };
+}
+function markFolder(reveal = false) {
+  for (const [key, { button, parents }] of folderRows) {
+    const current = state.view === 'mail' && key === state.folder;
+    button.setAttribute('aria-current', String(current));
+    if (current && reveal) parents.forEach((open) => open());
+  }
+}
 function folders() {
-  const contents = document.createDocumentFragment();
-  let group = null;
+  const groups = new Map();
   for (const folder of state.folders) {
-    if (folder.account && folder.account !== group) {
-      group = folder.account;
-      contents.append(element('div', group, 'section-label'));
+    const kind = folder.key.startsWith('local-') ? 'local' : folder.account ? 'account' : 'built-in';
+    const groupKey = JSON.stringify([kind, folder.account]);
+    if (!groups.has(groupKey)) groups.set(groupKey, { label: folder.account || 'Mail folders', nodes: new Map() });
+    let branch = groups.get(groupKey);
+    const parts = kind === 'built-in' ? [folder.label] : folder.label.split('/').map((segment) => segment.trim()).filter(Boolean);
+    if (!parts.length) parts.push(folder.label);
+    for (const part of parts) {
+      if (!branch.nodes.has(part)) branch.nodes.set(part, { folders: [], nodes: new Map() });
+      branch = branch.nodes.get(part);
     }
-    const row = element('button', folder.label, 'folder');
-    row.type = 'button';
-    decorateNavigation(row, folder.label, folder.key);
-    row.setAttribute('aria-current', String(state.view === 'mail' && folder.key === state.folder));
-    row.onclick = () => select('mail', folder.key);
-    contents.append(row);
+    // Only real records can be selected; missing ancestors are disclosure-only.
+    branch.folders.push(folder);
+  }
+  const contents = document.createDocumentFragment();
+  folderRows.clear();
+  function renderBranches(target, nodes, path, parents, depth) {
+    for (const [part, branch] of nodes) {
+      const branchPath = [...path, part];
+      const fullPath = branchPath.slice(1).join('/');
+      const label = part || '/';
+      const children = branch.nodes.size ? element('div', null, 'folder-children') : null;
+      let control;
+      const rows = branch.folders.length ? branch.folders : [null];
+      for (const [index, folder] of rows.entries()) {
+        const entry = element('div', null, 'folder-entry');
+        entry.dataset.depth = String(Math.min(depth, 4));
+        const row = element('button', null, 'folder');
+        row.type = 'button';
+        decorateNavigation(row, label, folder?.key);
+        row.title = folder?.account ? `${folder.account}: ${folder.label}` : fullPath;
+        if (folder) {
+          row.onclick = () => select('mail', folder.key);
+          folderRows.set(folder.key, { button: row, parents });
+        } else row.classList.add('virtual-folder');
+        entry.append(row);
+        if (index === 0 && children) {
+          control = disclosure(JSON.stringify(branchPath), `${fullPath || '/'} subfolders`, children, folder ? undefined : row);
+          if (folder) entry.append(control.button);
+        }
+        target.append(entry);
+      }
+      if (children) {
+        renderBranches(children, branch.nodes, branchPath, [...parents, control.open], depth + 1);
+        target.append(children);
+      }
+    }
+  }
+  for (const [key, group] of groups) {
+    const children = element('div', null, 'folder-children');
+    children.setAttribute('role', 'group');
+    children.setAttribute('aria-label', group.label);
+    const header = sectionHeading(key, group.label, children);
+    renderBranches(children, group.nodes, [key], [header.open], 0);
+    contents.append(header.heading, children);
   }
   $('folders').replaceChildren(contents);
+  markFolder();
 }
 function select(view, folder, options = {}) {
   if (state.view === 'theme' && view !== 'theme') window.InkwellTheme.revert();
@@ -74,7 +162,7 @@ function select(view, folder, options = {}) {
   state.person = options.person;
   $('search').value = state.search;
   $('search-scope').value = options.scope || 'workspace';
-  folders();
+  markFolder(Boolean(folder));
   for (const button of $('sections').querySelectorAll('button')) {
     button.setAttribute('aria-pressed', String(button.dataset.view === view));
   }
@@ -383,12 +471,23 @@ contactForm.onsubmit = async (event) => {
   } catch (error) { $('contact-status').textContent = errorMessage(error); }
   finally { contactBusy = false; for (const button of buttons) button.disabled = false; }
 };
+$('workspace-heading').append(sectionHeading('workspace', 'Workspace', $('sections')).heading);
+const sortGlyph = (oldest = false) => `M5 5h10M5 10h7M5 15h4${oldest ? 'm8 5V10m-4 4 4-4 4 4' : 'm8-5v10m-4-4 4 4 4-4'}`;
+for (const [id, path] of Object.entries({
+  'submit-search': 'M16 16l5 5M18 10a8 8 0 1 1-16 0 8 8 0 0 1 16 0z',
+  'mail-sort': sortGlyph(),
+  'clear-mail-filters': 'M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13m-8 4v5m4-5v5',
+  'new-draft': 'M12 5H5v15h15v-7M10 15l1-4 8-8 3 3-8 8z',
+  'sync-inbox': 'M20 10a8 8 0 0 0-14-4L3 9m0-5v5h5m-4 5a8 8 0 0 0 14 4l3-3m0 5v-5h-5',
+  refresh: 'M20 11a8 8 0 1 0-1.8 6M20 5v6h-6',
+})) $(id).prepend(lineIcon(path, 'action-icon'));
 for (const button of $('sections').querySelectorAll('button')) {
   decorateNavigation(button, button.textContent.trim(), button.dataset.view);
   button.onclick = () => select(button.dataset.view);
 }
 $('refresh').onclick = () => { if (state.view !== 'theme') void refresh(); };
 const syncButton = $('sync-inbox');
+const wordmark = $('wordmark-sync');
 const syncStatus = $('sync-status');
 const syncNotice = $('sync-notice');
 let syncTimer, syncRequest = 0, noticeDismissed = false;
@@ -407,10 +506,13 @@ sidebarToggle.onclick = () => {
   setSidebar(sidebarToggle.getAttribute('aria-expanded') === 'true');
   try { localStorage.setItem('inkwell.sidebar', document.body.dataset.sidebar); } catch {}
 };
+function setSyncBusy(busy) {
+  syncButton.disabled = wordmark.disabled = busy;
+  document.documentElement.dataset.syncing = String(busy);
+}
 function showInboxJob(job) {
   if (!job) return;
-  syncButton.disabled = job.running;
-  document.documentElement.dataset.syncing = String(job.running);
+  setSyncBusy(job.running);
   syncNotice.hidden = noticeDismissed;
   const counts = `${job.pages} pages scanned, ${job.inserted} messages added`;
   syncStatus.textContent = job.running ? `Syncing Outlook Inbox: ${counts}` : job.errors.length
@@ -431,16 +533,27 @@ async function pollInboxJob() {
     syncTimer = setTimeout(pollInboxJob, 2500);
   }
 }
-syncButton.onclick = async () => {
+async function startInboxSync() {
+  if (syncButton.disabled) return;
   ++syncRequest;
   clearTimeout(syncTimer);
-  syncButton.disabled = true;
+  setSyncBusy(true);
   noticeDismissed = false;
   try { showInboxJob(await invoke('start_inbox_job')); }
-  catch (error) { syncButton.disabled = false; syncNotice.hidden = false; syncStatus.textContent = errorMessage(error); }
-};
+  catch (error) { setSyncBusy(false); syncNotice.hidden = false; syncStatus.textContent = errorMessage(error); }
+}
+syncButton.onclick = startInboxSync;
+wordmark.ondblclick = startInboxSync;
+wordmark.onclick = (event) => { if (event.detail === 0) void startInboxSync(); };
 void pollInboxJob();
-function applyMailFilters() { state.offset = 0; clearReader(); if (['mail', 'search'].includes(state.view)) void load(); }
+function applyMailFilters() {
+  const sort = $('mail-filters').elements.order;
+  $('mail-sort').title = sort.title = `Sort mail: ${sort.selectedOptions[0].textContent}`;
+  $('mail-sort').querySelector('path').setAttribute('d', sortGlyph(sort.value === 'oldest'));
+  state.offset = 0;
+  clearReader();
+  if (['mail', 'search'].includes(state.view)) void load();
+}
 $('mail-filters').onchange = applyMailFilters;
 $('mail-filters').onreset = () => setTimeout(applyMailFilters, 0);
 $('mail-filters').onsubmit = (event) => { event.preventDefault(); applyMailFilters(); };

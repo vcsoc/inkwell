@@ -53,30 +53,41 @@ body[data-view='calendar'] #rows { display: flex; flex: 1; min-height: 0; }
 .calendar-surface:focus-visible { outline-offset: -3px; }
 
 .calendar-month {
+  --calendar-day-inset: .3rem;
+  display: grid;
+  grid-template-rows: auto repeat(6, minmax(min-content, 1fr));
+  min-height: 100%;
+  user-select: none;
+}
+.calendar-month-weekdays, .calendar-month-week {
   display: grid;
   grid-template-columns: repeat(7, minmax(0, 1fr));
-  grid-template-rows: auto repeat(6, minmax(6.5rem, 1fr));
-  min-height: 100%;
+}
+.calendar-month-week {
+  grid-template-rows: 2rem repeat(var(--calendar-lanes), 1.4rem) 1.4rem minmax(.3rem, 1fr);
+  min-height: 6.5rem;
 }
 .calendar-workspace .calendar-weekday {
   padding: .3rem 0;
   font-size: .75rem;
   font-weight: 600;
 }
-.calendar-month > .calendar-weekday { align-content: center; border-bottom: 1px solid var(--border); }
+.calendar-month-weekdays > .calendar-weekday { align-content: center; border-bottom: 1px solid var(--border); }
 .calendar-month-cell {
   display: grid;
-  grid-template-rows: 1.6rem repeat(3, 1.25rem);
+  grid-row: 1 / -1;
   align-content: start;
-  gap: .15rem;
   min-width: 0;
-  padding: .25rem .3rem;
+  padding-block-start: .25rem;
   border-inline-end: 1px solid var(--border);
   border-bottom: 1px solid var(--border);
 }
-.calendar-month-cell:nth-child(7n) { border-inline-end: 0; }
-.calendar-month-cell:nth-last-child(-n + 7) { border-bottom: 0; }
+.calendar-month-cell:nth-child(7) { border-inline-end: 0; }
+.calendar-month-week:last-child .calendar-month-cell { border-bottom: 0; }
+.calendar-month-cell .calendar-date { touch-action: none; }
 .calendar-outside { background: var(--muted); color: var(--muted-foreground); }
+.calendar-month-cell.calendar-drag-range { background: color-mix(in srgb, var(--primary) 22%, var(--card)); }
+.calendar-month-week > :is(.calendar-chip, .calendar-more) { margin: .075rem var(--calendar-day-inset); }
 .calendar-workspace .calendar-date {
   display: grid;
   place-items: center;
@@ -108,9 +119,11 @@ body[data-view='calendar'] #rows { display: flex; flex: 1; min-height: 0; }
   line-height: 1.2;
 }
 .calendar-workspace .calendar-chip { background: transparent; border-inline-start: 2px solid var(--calendar-event-line); }
-.calendar-workspace :is(.calendar-all-day, .calendar-time-event) { background: var(--calendar-event-bg); }
+.calendar-workspace :is(.calendar-all-day, .calendar-spanning, .calendar-time-event) { background: var(--calendar-event-bg); }
 .calendar-workspace :is(.calendar-chip, .calendar-time-event, .calendar-more):hover { background: var(--accent); color: var(--accent-foreground); }
 .calendar-workspace .calendar-more { background: transparent; color: var(--muted-foreground); font-weight: 600; }
+.calendar-month-week > .calendar-continues-before { margin-inline-start: 0; border-start-start-radius: 0; border-end-start-radius: 0; }
+.calendar-month-week > .calendar-continues-after { margin-inline-end: 0; border-start-end-radius: 0; border-end-end-radius: 0; }
 
 .calendar-timeline {
   --calendar-columns: var(--calendar-gutter) repeat(var(--calendar-days), minmax(5.75rem, 1fr));
@@ -180,9 +193,27 @@ body[data-view='calendar'] #rows { display: flex; flex: 1; min-height: 0; }
 .calendar-workspace .record h3 { margin: .35rem 0; }
 .calendar-workspace .record p { margin: .35rem 0 .65rem; }
 
+.calendar-context {
+  position: fixed;
+  z-index: 10;
+  display: grid;
+  gap: .15rem;
+  min-width: min(10rem, calc(100vw - 8px));
+  max-height: calc(100vh - 8px);
+  overflow: auto;
+  padding: .3rem;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--popover);
+  color: var(--popover-foreground);
+  box-shadow: 0 .35rem 1rem #0003;
+}
+.calendar-context button { padding: .35rem .55rem; border: 0; background: transparent; color: inherit; text-align: start; }
+.calendar-context button:is(:hover, :focus) { background: var(--accent); color: var(--accent-foreground); }
+
 @media (max-width: 650px) {
   .calendar-toolbar { padding: .4rem .5rem; }
   .calendar-toolbar .calendar-period { order: -1; flex-basis: 100%; }
-  .calendar-month-cell { padding-inline: .15rem; }
+  .calendar-month { --calendar-day-inset: .15rem; }
   .calendar-workspace { --calendar-gutter: 4rem; }
 }

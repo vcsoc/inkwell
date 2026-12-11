@@ -49,7 +49,7 @@ const path = require('node:path');
         }
         if (name === 'events') return events;
         if (name === 'export_calendar') return true;
-        if (name === 'save_local_event') { events = [{ id: 1, editable: true, ...args.fields }]; return 1; }
+        if (name === 'save_local_event') { window.eventFixture = args; events = [{ id: -1, editable: true, ...args.fields }]; return -1; }
         if (name === 'delete_local_event') { events = []; return; }
         if (name === 'contacts') return contacts;
         if (name === 'set_contact_avatar') { contacts = contacts.map((row) => row.id === args.id ? { ...row, avatar: args.avatar } : row); window.avatarFixture = args.avatar; return; }
@@ -243,6 +243,19 @@ const path = require('node:path');
     await button('Edit event').click();
     await button('Delete event').click();
     await eventChip().waitFor({ state: 'detached' });
+    await button('New event').click();
+    await page.getByLabel('Title', { exact: true }).fill('Weekly smoke');
+    const repeats = page.getByLabel('Repeats', { exact: true });
+    assert.deepEqual(await repeats.locator('option').allTextContents(), ['Does not repeat', 'Daily', 'Weekly', 'Monthly', 'Yearly']);
+    await repeats.selectOption('weekly');
+    await page.getByLabel('Repeat interval').fill('2');
+    await page.getByLabel('Maximum occurrences').fill('5');
+    await page.getByLabel('Fri', { exact: true }).check();
+    await button('Save event').click();
+    await page.waitForFunction(() => window.eventFixture.fields.title === 'Weekly smoke');
+    const fixture = await page.evaluate(() => window.eventFixture);
+    assert.equal(fixture.personal, true);
+    assert.deepEqual(fixture.fields.recurrence, { frequency: 'weekly', interval: 2, count: 5, until: null, weekdays: ['FR'] });
     const requested = [];
     await page.route('**://images.example.test/**', async (route) => {
       requested.push({ path: new URL(route.request().url()).pathname, referrer: route.request().headers().referer });

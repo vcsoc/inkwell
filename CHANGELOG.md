@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.2.0-alpha.15
+
+- Organized mail folders in collapsible trees with double-click section headers and keyboard-accessible disclosure controls.
+- Added compact toolbar icons with tooltips and a wordmark shortcut to run Outlook Inbox sync.
+- Calendar dates support drag-to-create all-day ranges, week-spanning event bars, and context actions for creating, viewing, editing, and deleting events.
+- Added a Personal calendar for local events alongside cached Outlook calendars, with daily, weekly, monthly, and yearly repeats, whole-series edits, and occurrence export. Connected events remain read-only in the preview.
+
 ## 0.2.0-alpha.14
 
 - Added a formatted email view and a plain-text switch to the reader toolbar. Remote HTTPS images start blocked; load or block them for an individual email and Inkwell remembers the choice on reopening.

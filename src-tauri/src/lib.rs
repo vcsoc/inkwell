@@ -6,6 +6,7 @@ use std::{
 };
 
 pub mod calendar;
+mod calendar_recurrence;
 pub mod contacts;
 pub mod drafts;
 mod search;
@@ -103,7 +104,17 @@ impl Workspace {
             });
         }
         let contacts = self.collect("SELECT name,email,CAST(id AS TEXT) FROM contacts WHERE name LIKE ?1 ESCAPE '\\' OR email LIKE ?1 ESCAPE '\\' OR company LIKE ?1 ESCAPE '\\' OR notes LIKE ?1 ESCAPE '\\' ORDER BY name COLLATE NOCASE,id LIMIT 25", [&pattern], hit)?;
-        let events = self.collect("SELECT title,location,substr(start,1,10) FROM events WHERE (provider_calendar_id IS NULL OR EXISTS (SELECT 1 FROM outlook_calendars WHERE id=events.provider_calendar_id AND selected=1 AND removed=0)) AND (title LIKE ?1 ESCAPE '\\' OR location LIKE ?1 ESCAPE '\\' OR notes LIKE ?1 ESCAPE '\\') ORDER BY start DESC,id DESC LIMIT 25", [&pattern], hit)?;
+        let has_personal: bool = self.0.query_row(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name='preview_personal_events')", [], |r| r.get(0),
+        )?;
+        let matches = "(title LIKE ?1 ESCAPE '\\' OR location LIKE ?1 ESCAPE '\\' OR notes LIKE ?1 ESCAPE '\\')";
+        let mut event_query = format!(
+            "SELECT title,location,start,id FROM events WHERE (provider_calendar_id IS NULL OR EXISTS (SELECT 1 FROM outlook_calendars WHERE id=events.provider_calendar_id AND selected=1 AND removed=0)) AND {matches}"
+        );
+        if has_personal {
+            event_query.push_str(&format!(" UNION ALL SELECT title,location,start,-id FROM preview_personal_events WHERE {matches}"));
+        }
+        let events = self.collect(&format!("SELECT title,location,substr(start,1,10) FROM ({event_query}) ORDER BY start DESC,id DESC LIMIT 25"), [&pattern], hit)?;
         let key = query.to_lowercase();
         let folders = self
             .folders()?

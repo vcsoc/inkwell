@@ -1,0 +1,141 @@
+// Run with Playwright installed: CHROMIUM_PATH=/usr/bin/chromium node tests/sidebar-toolbar.cjs
+const { chromium } = require('playwright');
+const assert = require('node:assert/strict');
+const fs = require('node:fs/promises');
+const http = require('node:http');
+const path = require('node:path');
+const { app } = require('../src-tauri/tauri.conf.json');
+
+(async () => {
+  const mime = { '.html': 'text/html', '.css': 'text/css', '.js': 'text/javascript' };
+  const server = http.createServer(async (request, response) => {
+    const file = request.url === '/' ? 'index.html' : request.url.slice(1);
+    if (!/^[\w.-]+$/.test(file) || !mime[path.extname(file)]) return response.writeHead(404).end();
+    try {
+      const content = await fs.readFile(path.resolve(__dirname, '../ui', file));
+      response.writeHead(200, { 'Content-Type': mime[path.extname(file)], 'Content-Security-Policy': app.security.csp }).end(content);
+    } catch { response.writeHead(404).end(); }
+  });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  let browser;
+  try {
+    browser = await chromium.launch({ executablePath: process.env.CHROMIUM_PATH, args: ['--disable-gpu'] });
+    const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
+    const errors = [];
+    page.on('pageerror', (error) => errors.push(error.message));
+    await page.addInitScript(() => {
+      window.fixture = { messages: [], starts: 0, job: null };
+      window.__TAURI__ = { core: { invoke: async (command, args) => {
+        const f = window.fixture;
+        switch (command) {
+          case 'folders': return [
+            { key: 'inbox', label: 'Inbox' },
+            { key: 'local-92', label: 'Projects/Research/Notes', account: 'Local folders' },
+            { key: 'remote:371', label: 'Projects / Receipts', account: 'work@example.test' },
+            { key: 'remote:5', label: 'Projects', account: 'work@example.test' },
+            { key: 'remote:92', label: 'Projects/Receipts', account: 'other@example.test' },
+          ];
+          case 'messages': f.messages.push(args); return { rows: [], more: false };
+          case 'inbox_job_status': return f.job;
+          case 'start_inbox_job':
+            f.starts++;
+            if (f.reject) throw 'Could not start Outlook sync.';
+            return (f.job = { running: true, pages: 0, inserted: 0, errors: [] });
+          default: return [];
+        }
+      } } };
+    });
+    await page.goto(`http://127.0.0.1:${server.address().port}/`);
+    const button = (name) => page.getByRole('button', { name, exact: true });
+    const folders = page.getByRole('navigation', { name: 'Mail folders' });
+    const folder = (name) => folders.getByRole('button', { name, exact: true });
+    const local = folders.getByRole('group', { name: 'Local folders', exact: true });
+    const work = folders.getByRole('group', { name: 'work@example.test', exact: true });
+    const other = folders.getByRole('group', { name: 'other@example.test', exact: true });
+    const within = (group, name) => group.getByRole('button', { name, exact: true });
+    const waitFolder = (key) => page.waitForFunction((id) => window.fixture.messages.at(-1)?.folder === id, key);
+    const section = (label) => page.locator('.section-heading .section-label').filter({ hasText: label });
+
+    await waitFolder('inbox');
+    for (const [label, hidden, toggle] of [
+      ['Workspace', button('Calendar'), 'Workspace'],
+      ['Mail folders', folder('Inbox'), 'Mail folders'],
+      ['Local folders', folder('Notes'), 'Local folders'],
+      ['work@example.test', within(work, 'Receipts'), 'work@example.test'],
+    ]) {
+      await section(label).dblclick();
+      await hidden.waitFor({ state: 'hidden' });
+      await button(`Expand ${toggle}`).press('Enter');
+      await hidden.waitFor();
+    }
+    await within(local, 'Collapse Projects subfolders').click();
+    await folder('Notes').waitFor({ state: 'hidden' });
+    await within(local, 'Expand Projects subfolders').click();
+    await folder('Notes').click();
+    await waitFolder('local-92');
+    assert.equal(await folder('Notes').getAttribute('aria-current'), 'true');
+    await within(work, 'Projects').click();
+    await waitFolder('remote:5');
+    await within(work, 'Collapse Projects subfolders').click();
+    await within(work, 'Receipts').waitFor({ state: 'hidden' });
+    await within(other, 'Receipts').click();
+    await waitFolder('remote:92');
+    await button('Refresh').click();
+    const discloseWork = within(work, 'Expand Projects subfolders');
+    await discloseWork.waitFor();
+    await button('Collapse sidebar').click();
+    await discloseWork.click();
+    const receipts = within(work, 'Receipts');
+    await receipts.click();
+    await waitFolder('remote:371');
+    assert.equal(await receipts.getAttribute('aria-current'), 'true');
+    assert.equal(await receipts.locator('.nav-label').isVisible(), false);
+    await page.setViewportSize({ width: 390, height: 740 });
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), 390);
+    await page.setViewportSize({ width: 1280, height: 800 });
+
+    for (const control of ['Search', 'Clear', 'Compose', 'Sync Outlook Inbox', 'Refresh']) {
+      assert.equal(await button(control).locator('svg[aria-hidden=true]').count(), 1);
+      assert.ok(await button(control).getAttribute('title'));
+    }
+    const sort = page.getByLabel('Mail order');
+    const newest = await page.locator('#mail-sort path').getAttribute('d');
+    await sort.selectOption('oldest');
+    await page.waitForFunction(() => window.fixture.messages.at(-1)?.filters.oldest);
+    assert.notEqual(await page.locator('#mail-sort path').getAttribute('d'), newest);
+    await button('Calendar').click();
+    for (const control of ['Search', 'Compose', 'Sync Outlook Inbox', 'Refresh']) assert.ok(await button(control).isVisible());
+    assert.equal(await sort.isVisible(), false);
+    await button('Mail').click();
+    assert.equal(await sort.inputValue(), 'oldest');
+    await button('Clear').click();
+    await page.waitForFunction(() => !window.fixture.messages.at(-1)?.filters.oldest);
+    assert.equal(await page.locator('#mail-sort path').getAttribute('d'), newest);
+
+    const wordmark = button('Inkwell: Sync Outlook Inbox');
+    const sync = button('Sync Outlook Inbox');
+    assert.match(await wordmark.getAttribute('title'), /Double-click/);
+    await wordmark.click();
+    assert.equal(await page.evaluate(() => window.fixture.starts), 0);
+    await wordmark.dblclick();
+    await page.getByText(/Syncing Outlook Inbox:/).waitFor();
+    assert.equal(await wordmark.isDisabled(), true);
+    assert.equal(await sync.isDisabled(), true);
+    await sync.dispatchEvent('click');
+    await wordmark.dispatchEvent('dblclick');
+    assert.equal(await page.evaluate(() => window.fixture.starts), 1);
+    await page.evaluate(() => Object.assign(window.fixture.job, { running: false, errors: ['Outlook access denied.'] }));
+    await page.getByText(/Inbox sync incomplete:.*Outlook access denied/).waitFor();
+    await page.evaluate(() => { window.fixture.reject = true; });
+    await wordmark.press('Space');
+    await page.getByText('Could not start Outlook sync.').waitFor();
+    assert.equal(await sync.isEnabled(), true);
+    await sync.click();
+    await page.waitForFunction(() => window.fixture.starts === 3);
+    assert.deepEqual(errors, []);
+    console.log('Sidebar and toolbar passed: nested IDs, disclosures, icon rail, sort/reset, Outlook sync and failures.');
+  } finally {
+    if (browser) await browser.close();
+    await new Promise((resolve) => server.close(resolve));
+  }
+})().catch((error) => { console.error(error); process.exitCode = 1; });
