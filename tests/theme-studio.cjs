@@ -6,7 +6,7 @@ const http = require('node:http');
 const path = require('node:path');
 
 (async () => {
-  const files = { '/meeting.js': ['meeting.js', 'text/javascript'], '/': ['index.html', 'text/html'], '/style.css': ['style.css', 'text/css'], '/calendar-workspace.css': ['calendar-workspace.css', 'text/css'],
+  const files = { '/mail-menus.js': ['mail-menus.js', 'text/javascript'], '/mail-menus.css': ['mail-menus.css', 'text/css'], '/meeting.js': ['meeting.js', 'text/javascript'], '/': ['index.html', 'text/html'], '/style.css': ['style.css', 'text/css'], '/calendar-workspace.css': ['calendar-workspace.css', 'text/css'],
     '/waypoint.css': ['waypoint.css', 'text/css'], '/app.js': ['app.js', 'text/javascript'], '/mail-preview.js': ['mail-preview.js', 'text/javascript'],
     '/theme-files.js': ['theme-files.js', 'text/javascript'], '/theme.js': ['theme.js', 'text/javascript'], '/drafts.js': ['drafts.js', 'text/javascript'], '/calendar.js': ['calendar.js', 'text/javascript'] };
   const server = http.createServer(async (request, response) => {
@@ -30,14 +30,14 @@ const path = require('node:path');
         if (name === 'start_inbox_job') { window.fixtureSync = true; return { running: true, manual: true, pages: 0, inserted: 0, errors: [] }; }
         if (name === 'inbox_job_status') return window.fixtureSync ? { running: !window.fixtureSyncDone, manual: true, pages: 20, inserted: 111, errors: [] } : null;
         if (name === 'recent_sent_addresses') return [['Sent Person <sent@example.test>', '', '']];
-        if (name === 'draft_clipboard') return 'Clipboard fixture';
+        if (name === 'draft_clipboard') { if (args?.text) window.copied = args.text; return 'Clipboard fixture'; }
         if (name === 'translate_draft') return 'Texte de test';
         if (name === 'delete_plain_draft') { window.deletedDraft = args.expected; return; }
         if (name === 'apply_outlook_mail') { window.readFixture = args.action; await new Promise(resolve => { window.completeRead = resolve; }); return { items: [{ status: 'synchronized' }] }; }
         if (name === 'load_outlook_html') { window.hydratedMessage = args.id; return '<p><strong>Restored formatted message</strong></p><img src="https://images.example.test/2.gif">'; }
         if (name === 'message') return {
-          subject: args.id === 1 ? 'Fixture message' : 'Second message', sender: 'sender@example.test',
-          recipient: 'you@example.test', date: '2026-01-01', body: 'Fixture notes',
+          subject: args.id === 1 ? 'Fixture message' : 'Second message', sender: 'Fixture Sender <sender@example.test>',
+          recipient: 'you@example.test', date: '2026-01-01', body: args.id === 2 ? '[Merchant]<https://na01.safelinks.protection.outlook.com/?url=https%3A%2F%2Fmerchant.example.test%2F&token=' + 'x'.repeat(240) + '>' : 'Fixture notes',
           html_body: args.id === 2 ? null : `<p><strong>Formatted fixture</strong><img src="https://images.example.test/${args.id}.gif" alt="Fixture image"
             srcset="https://images.example.test/blocked-srcset.gif 2x" style="background:url(https://images.example.test/blocked-style.gif)"></p>
             <img src="http://images.example.test/blocked-http.gif"><iframe src="https://images.example.test/blocked-frame"></iframe>
@@ -163,9 +163,10 @@ const path = require('node:path');
     await page.getByText('Syncing Outlook folders:', { exact: false }).waitFor();
     assert.equal(await page.locator('.masthead #sync-status').count(), 0);
     const notice = await page.locator('#sync-notice').boundingBox();
-    assert.equal(notice.x, 0);
+    const sidePane = await page.locator('#workspace-sidebar').boundingBox();
+    assert.ok(Math.abs(notice.x - sidePane.width) < 1);
     assert.equal(Math.round(notice.y + notice.height), page.viewportSize().height);
-    assert.equal(await page.locator('.wordmark').evaluate((el) => getComputedStyle(el, '::after').height), '2px');
+    assert.equal(await page.locator('.wordmark-name').evaluate((el) => getComputedStyle(el, '::after').height), '2px');
     const liveMark = page.locator('.wordmark-name');
     const animation = () => liveMark.evaluate((el) => getComputedStyle(el).animationName);
     assert.equal(await animation(), 'brand-gradient');
@@ -177,7 +178,7 @@ const path = require('node:path');
     await page.getByLabel('Unread', { exact: true }).check();
     await page.evaluate(() => { window.fixtureSyncDone = true; });
     await page.getByText('Outlook folders sync pass complete: 20 pages scanned, 111 messages added.', { exact: true }).waitFor();
-    const logo = page.locator('.wordmark');
+    const logo = page.locator('.wordmark-name');
     assert.equal(await logo.evaluate((el) => getComputedStyle(el, '::after').content), 'none');
     assert.equal(await page.locator('.wordmark-name').evaluate((el) => getComputedStyle(el).animationName), 'none');
     await page.getByLabel('Mail order').selectOption('oldest');
@@ -281,6 +282,9 @@ const path = require('node:path');
     await page.evaluate(() => { window.failImageSave = true; });
     await loadImages.click();
     await page.getByRole('status').filter({ hasText: 'Could not save image choice.' }).waitFor();
+    await button('Copy notification').click();
+    assert.equal(await page.evaluate(() => window.copied), 'Could not save image choice.');
+    await page.locator('.reader-content-status').waitFor({ state: 'hidden' });
     assert.deepEqual(requested, []);
     await page.evaluate(() => { window.failImageSave = false; });
     await loadImages.click();
@@ -292,6 +296,18 @@ const path = require('node:path');
     await openMail('Second message');
     await page.waitForFunction(() => window.readFixture?.ids[0] === 1);
     await page.locator('#reader').getByRole('heading', { name: 'Second message' }).waitFor();
+    assert.equal(await page.locator('.reader-sender').textContent(), 'Fixture Sender (sender@example.test) to you@example.test');
+    assert.equal(await page.locator('.reader-byline time').count(), 1);
+    assert.equal(await page.locator('.message-plain').textContent(), 'Merchant (merchant.example.test)');
+    const reply = button('Reply as draft');
+    assert.equal(await reply.evaluate(el => getComputedStyle(el).backgroundColor), 'rgba(0, 0, 0, 0)');
+    assert.equal(await reply.evaluate(el => getComputedStyle(el).borderTopWidth), '0px');
+    await page.locator('[data-message-id="2"]').dispatchEvent('contextmenu', { clientX: 500, clientY: 220, button: 2 });
+    await page.getByRole('menuitem', { name: 'Add to contacts' }).click();
+    const contact = page.getByRole('dialog', { name: 'New contact' });
+    assert.equal(await contact.locator('[name="email"]').inputValue(), 'sender@example.test');
+    assert.equal(await contact.locator('[name="name"]').inputValue(), 'Fixture Sender');
+    await contact.locator('#cancel-contact').click();
     assert.equal(await page.locator('[data-message-id="1"]').evaluate(el => el.classList.contains('unread')), true);
     await footer.getByText('Marking previous message as read...').waitFor();
     await page.evaluate(() => window.completeRead());

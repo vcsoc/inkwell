@@ -396,6 +396,25 @@ async function load() {
     if (ticket === state.list) $('status').textContent = errorMessage(error);
   }
 }
+function senderIdentity(value) {
+  const source = String(value || '').trim();
+  const named = /^(.*?)\s*<([^<>\s]+)>$/.exec(source);
+  const email = named?.[2] ?? source;
+  const name = named?.[1].replace(/^"(.*)"$/, '$1').trim();
+  return { email: /^[^\s<>@]+@[^\s<>@]+\.[^\s<>@]+$/.test(email) ? email : '', name: name && name.toLowerCase() !== email.toLowerCase() ? name : '', source };
+}
+function senderHeader(message) {
+  const person = senderIdentity(message.sender);
+  const line = element('div', null, 'metadata reader-byline');
+  const sender = element('span', null, 'reader-sender');
+  if (person.name && person.email) sender.append(element('strong', person.name), document.createTextNode(` (${person.email})`));
+  else sender.textContent = person.source || 'Unknown sender';
+  if (message.recipient) sender.append(document.createTextNode(` to ${message.recipient}`));
+  const date = element('time', formatDate(message.date));
+  if (message.date) date.dateTime = message.date;
+  line.append(sender, date);
+  return line;
+}
 async function openMessage(id, row) {
   markPreviousRead(id);
   const ticket = ++state.reader;
@@ -410,10 +429,10 @@ async function openMessage(id, row) {
     const message = await invoke('message', { id });
     if (ticket !== state.reader) return;
     activeRead = messageRows.get(row) || null;
-    const body = element('div', message.body, 'message-body');
-    $('reader').replaceChildren(back, element('h2', message.subject || '(No subject)'),
-      element('p', `${message.sender} to ${message.recipient}`, 'metadata'),
-      element('time', formatDate(message.date), 'metadata'), body);
+    const body = element('div', null, 'message-body message-plain');
+    body.append(window.InkwellMailPreview.readableText(message.body));
+    let byline = senderHeader(message);
+    $('reader').replaceChildren(back, element('h2', message.subject || '(No subject)'), byline, body);
     const draftFolder = (message.folder || state.folder) === 'drafts';
     if (!draftFolder) {
       const controls = element('div', null, 'theme-actions reader-actions');
@@ -435,7 +454,21 @@ async function openMessage(id, row) {
       window.InkwellMailPreview.mount(message, body, controls,
         (allow) => invoke('set_remote_images', { id, html: message.html_body, allow }),
         () => ticket === state.reader, paintReaderIcon,
-        activeRead?.outlook_account ? () => invoke('load_outlook_html', { id }) : null);
+        activeRead?.outlook_account ? async () => {
+          const html = await invoke('load_outlook_html', { id });
+          if (html && ticket === state.reader && !senderIdentity(message.sender).name) {
+            void invoke('message', { id }).then((fresh) => {
+              if (ticket !== state.reader || !senderIdentity(fresh.sender).name) return;
+              const enriched = senderHeader(fresh);
+              byline.replaceWith(enriched);
+              byline = enriched;
+              message.sender = fresh.sender;
+              const data = messageRows.get(row);
+              if (data) data.sender = fresh.sender;
+            }).catch(() => {});
+          }
+          return html;
+        } : null);
       const meetingInfo = element('div');
       if (window.InkwellMeeting?.renderEmail(meetingInfo, message)) body.before(meetingInfo);
     }
@@ -555,6 +588,14 @@ function messageActions(data, row) {
     replyAll: 'Full recipient headers are not available in this preview.',
     forward: () => composeFromMessage(data.id, 'forward'),
     editAsNew: () => composeFromMessage(data.id, 'new'),
+    addContact: senderIdentity(data.sender).email ? async () => {
+      const message = await invoke('message', { id: data.id });
+      const sender = senderIdentity(message.sender);
+      if (!sender.email) throw new Error('This message does not have a valid sender address.');
+      const contacts = await invoke('contacts');
+      const existing = contacts.find((person) => person.email.toLowerCase() === sender.email.toLowerCase());
+      openContact(existing || null, { name: sender.name || sender.email, email: sender.email });
+    } : null,
     markRead: connected ? outlook('set_read', { read: true }) : data.local ? update('set_read', { read: true }) : null,
     markUnread: connected ? outlook('set_read', { read: false }) : data.local ? update('set_read', { read: false }) : null,
     star: connected ? outlook('set_starred', { starred: !data.starred }) : data.local ? update('set_starred', { starred: !data.starred }) : null,
@@ -576,6 +617,7 @@ function messageActions(data, row) {
   };
 }
 const readerIcons = {
+  copy: 'M8 8h12v12H8zM16 8V4H4v12h4',
   reply: 'M10 8V4l-7 7 7 7v-4c5 0 8 1 11 5-1-7-4-11-11-11z',
   forward: 'M14 8V4l7 7-7 7v-4c-5 0-8 1-11 5 1-7 4-11 11-11z',
   event: 'M4 6h16v15H4zM8 3v6m8-6v6M4 11h16m-8 2v6m-3-3h6',
@@ -587,6 +629,7 @@ const readerIcons = {
 };
 function paintReaderIcon(button, label, glyph) {
   button.classList.add('reader-icon-button');
+  button.dataset.glyph = glyph;
   button.replaceChildren(lineIcon(readerIcons[glyph], 'action-icon'));
   button.setAttribute('aria-label', label);
   button.title = label;
@@ -606,11 +649,11 @@ const contactDialog = $('contact-dialog');
 const contactForm = $('contact-form');
 let contact = null;
 let contactBusy = false;
-function openContact(row = null) {
+function openContact(row = null, seed = {}) {
   contact = row;
   $('contact-title').textContent = row ? 'Edit contact' : 'New contact';
   $('contact-status').textContent = '';
-  for (const field of ['name', 'email', 'company', 'notes']) contactForm.elements[field].value = row?.[field] || '';
+  for (const field of ['name', 'email', 'company', 'notes']) contactForm.elements[field].value = (row || seed)[field] || '';
   contactDialog.showModal();
 }
 const peopleAlphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ#';

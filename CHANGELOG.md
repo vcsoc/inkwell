@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.2.0-alpha.20
+
+- Make Outlook formatted-message requests retry transient failures and use a compatible fallback while keeping the plain-text message available.
+- Streamline the reader with compact link labels, sender names where available, a right-aligned timestamp, and copyable notices that dismiss after five seconds.
+- Add Add to contacts to the message menu; use borderless colored toolbar icons, dock the footer beside the sidebar, and underline only the wordmark.
+
 ## 0.2.0-alpha.19
 
 - Keep reader format and image controls visible; fetch missing formatted Outlook mail on demand and cache HTML during sync.

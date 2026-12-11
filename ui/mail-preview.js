@@ -67,16 +67,86 @@ window.InkwellMailPreview = (() => {
     return control;
   }
 
+  function readableText(value) {
+    const text = String(value || '').replace(/\r\n?/g, '\n');
+    const result = document.createDocumentFragment();
+    const urls = /(?:\[([^\]\n]{1,180})\]\s*(?=<https?:))?<?(https?:\/\/[^\s<>\[\]]+)>?|<mailto:([^\s<>]+)>/gi;
+    let end = 0, count = 0;
+    for (const match of text.matchAll(urls)) {
+      if (++count > 500) break;
+      let url;
+      let trailing = '';
+      if (match[2] && match[2].length <= 8192) {
+        const raw = match[2].replace(/[.,;!?]+$/, '');
+        trailing = match[2].slice(raw.length);
+        try { url = new URL(raw); } catch { /* Keep invalid URLs as literal text. */ }
+      }
+      if (!match[3] && (!url || url.username || url.password)) continue;
+      const before = text.slice(end, match.index);
+      result.append(document.createTextNode(before));
+      if (match[3]) {
+        if (!before.endsWith(match[3])) result.append(document.createTextNode(match[3]));
+      } else if (url.hostname === 'attachment.freshservice.com' && url.pathname === '/inline/attachment') {
+        result.append(document.createTextNode('[Inline attachment]'));
+      } else {
+        let host = url.hostname;
+        if (host === 'safelinks.protection.outlook.com' || host.endsWith('.safelinks.protection.outlook.com')) {
+          try {
+            const target = new URL(url.searchParams.get('url'));
+            if (['https:', 'http:'].includes(target.protocol) && !target.username && !target.password) host = target.hostname;
+          } catch { /* The original Safe Links URL is still used. */ }
+        }
+        const link = document.createElement('a');
+        link.href = url.href;
+        link.textContent = match[1] ? `${match[1]} (${host})` : (match[2].length > 90 ? host : url.href);
+        link.title = host === url.hostname ? host : `${host} via Outlook Safe Links`;
+        link.rel = 'noopener noreferrer';
+        link.onclick = (event) => {
+          event.preventDefault();
+          void window.__TAURI__.core.invoke('open_external_link', { url: url.href }).catch(error => window.alert(String(error)));
+        };
+        link.onauxclick = (event) => event.preventDefault();
+        result.append(link, document.createTextNode(trailing));
+      }
+      end = match.index + match[0].length;
+    }
+    result.append(document.createTextNode(text.slice(end)));
+    return result;
+  }
+
   function mount(message, body, toolbar, save, isCurrent, paintIcon, hydrate) {
     let formatted = preview(message.html_body);
     const view = document.createElement('div');
     view.className = 'message-body message-formatted';
     if (formatted) view.append(formatted.fragment);
     body.after(view);
-    const status = document.createElement('p');
-    status.className = 'metadata reader-content-status';
+    const noticeBox = document.createElement('div');
+    noticeBox.className = 'reader-content-status';
+    noticeBox.hidden = true;
+    const status = document.createElement('span');
     status.setAttribute('role', 'status');
-    toolbar.after(status);
+    const copy = button('', async () => {
+      const text = status.textContent;
+      if (!text) return;
+      try {
+        await window.__TAURI__.core.invoke('draft_clipboard', { text });
+        if (isCurrent() && status.textContent === text) paintIcon(copy, 'Copied', 'copy');
+      } catch {
+        if (isCurrent() && status.textContent === text) paintIcon(copy, 'Copy failed; try again', 'copy');
+      }
+    });
+    noticeBox.append(status, copy);
+    toolbar.after(noticeBox);
+    let hideNotice;
+    function notify(text) {
+      clearTimeout(hideNotice);
+      status.textContent = text;
+      noticeBox.hidden = !text;
+      if (text) {
+        paintIcon(copy, 'Copy notification', 'copy');
+        hideNotice = setTimeout(() => { noticeBox.hidden = true; status.textContent = ''; }, 5000);
+      }
+    }
     const actions = document.createElement('div');
     actions.className = 'theme-actions reader-content-actions';
     toolbar.append(actions);
@@ -132,9 +202,10 @@ window.InkwellMailPreview = (() => {
       if (remote.disabled && !busy) remote.title = 'No supported remote images available';
       body.hidden = showFormatted;
       view.hidden = !showFormatted;
-      status.textContent = notice ?? (!formatted?.images.length ? '' : allow
+      notify(notice ?? (!formatted?.images.length ? '' : allow
         ? 'Remote images allowed for this email.'
-        : 'Remote images blocked. Loading them may tell the sender you opened this email.');
+        : 'Remote images blocked. Loading them may tell the sender you opened this email.'));
+      if (!allow && !remote.disabled) remote.title = 'Load remote content (may notify the sender)';
       for (const item of formatted?.images || []) {
         if (showFormatted && allow && !item.image) {
           const image = document.createElement('img');
@@ -152,5 +223,5 @@ window.InkwellMailPreview = (() => {
     }
     paint();
   }
-  return { mount };
+  return { mount, readableText };
 })();

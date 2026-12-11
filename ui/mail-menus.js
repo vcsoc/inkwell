@@ -309,7 +309,7 @@
           [submenu('Open', [action('Open Message', a.open), action('Open in New Tab', a.openTab), action('Open in New Window', a.openWindow, 'Separate Inkwell windows are not available.')]),
             submenu('Reply', [action('Reply to Sender', a.reply), action('Reply All', a.replyAll, 'The original recipient list is not available.')]),
             submenu('Forward and Redirect', [action('Forward', a.forward), action('Redirect', a.redirect, 'Inkwell cannot redirect mail through the provider.')]),
-            action('Edit As New Message', a.editAsNew)],
+            action('Edit As New Message', a.editAsNew), action('Add to contacts', a.addContact, 'No valid sender address is available.')],
           [action(again?.label ? `Move to "${again.label}" Again` : 'Move to Last Folder Again', again?.run || a.moveAgain, 'No previous move destination is available for this message.'),
             submenu('Move To', a.move, providerUnsupported), submenu('Copy To', a.copy, providerUnsupported), submenu('Tag', a.tag, providerUnsupported),
             submenu('Mark', mark), submenu('Organize', a.organize, 'No organization actions are available.')],

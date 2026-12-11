@@ -26,7 +26,9 @@ const MAX_PAGE_BYTES: usize = 8 * 1024 * 1024;
 const MAX_LINK_BYTES: usize = 16 * 1024;
 const PREFER: &str =
     r#"IdType="ImmutableId", outlook.body-content-type="html", odata.maxpagesize=25"#;
-const PREFER_MESSAGE_HTML: &str = r#"IdType="ImmutableId", outlook.body-content-type="html"#;
+const PREFER_MESSAGE_HTML: &str = r#"IdType="ImmutableId", outlook.body-content-type="html""#;
+const HYDRATION_REQUEST_TIMEOUT: Duration = Duration::from_secs(6);
+const HYDRATION_RETRY_DELAY: Duration = Duration::from_millis(200);
 const MESSAGE_FIELDS: &str = "id,from,toRecipients,ccRecipients,bccRecipients,subject,body,receivedDateTime,isRead,flag,hasAttachments,isDraft";
 const MAX_FOLDERS_PER_PASS: usize = 12;
 const PASS_BUDGET: Duration = Duration::from_secs(25);
@@ -46,6 +48,9 @@ pub enum SyncError {
     WorkspaceChanged,
     Graph,
     GraphStatus(u16),
+    ReaderGraph,
+    ReaderGraphStatus(u16),
+    ReaderInvalidMessage,
     Throttled(Duration),
     InvalidPage,
     UnsafeLink,
@@ -77,6 +82,9 @@ impl fmt::Display for SyncError {
             Self::WorkspaceChanged => "The workspace changed during the Outlook import. Retry to use the current state.",
             Self::Graph => "Could not read the Outlook folder from Microsoft.",
             Self::GraphStatus(status) => return write!(f, "Microsoft rejected the Outlook folder request (HTTP {status})."),
+            Self::ReaderGraph => "Could not load the formatted Outlook message from Microsoft.",
+            Self::ReaderGraphStatus(status) => return write!(f, "Microsoft could not load the formatted Outlook message (HTTP {status})."),
+            Self::ReaderInvalidMessage => "Microsoft returned an invalid or oversized formatted Outlook message.",
             Self::Throttled(_) => "Microsoft asked Inkwell to pause Outlook sync. It will retry automatically.",
             Self::InvalidPage => "Microsoft returned an incomplete or oversized Outlook folder page.",
             Self::UnsafeLink => "Microsoft returned an unexpected Outlook folder continuation.",
@@ -468,22 +476,29 @@ pub(crate) fn hydrate_outlook_html(
         |db, account| {
             let vault = workspace_vault(path)?;
             require_mail_read(&vault, &account.secret)?;
-            let client = graph_client()?;
+            let client = graph_client().map_err(|_| SyncError::ReaderGraph)?;
             let (token, secret) = authorize(db, &vault, &client, account)?;
             require_mail_read(&vault, &secret)?;
             Ok((secret, (client, token)))
         },
         |(client, token), url| {
-            let response = client
-                .get(url)
-                .bearer_auth(token)
-                .header("Prefer", PREFER_MESSAGE_HTML)
+            let response = hydration_request(client, token, url)
                 .send()
-                .map_err(|_| SyncError::Graph)?;
+                .map_err(|_| SyncError::ReaderGraph)?;
             match response.status().as_u16() {
-                200 => read_page(response).map(Some),
-                404 => Ok(None),
-                status => Err(SyncError::GraphStatus(status)),
+                200 => read_page(response)
+                    .map(HydrationResponse::Body)
+                    .map_err(|error| {
+                        if error == SyncError::InvalidPage {
+                            SyncError::ReaderInvalidMessage
+                        } else {
+                            SyncError::ReaderGraph
+                        }
+                    }),
+                code => Ok(HydrationResponse::Status {
+                    code,
+                    has_retry_after: response.headers().contains_key("Retry-After"),
+                }),
             }
         },
     )
@@ -500,6 +515,7 @@ struct CachedMessage {
     account: Account,
     key: String,
     html: Option<String>,
+    sender: String,
 }
 
 impl CachedMessage {
@@ -522,7 +538,7 @@ impl CachedMessage {
 fn cached_message(db: &Connection, id: i64) -> Result<Option<CachedMessage>, SyncError> {
     Ok(db
         .query_row(
-            "SELECT a.id,a.email,a.secret,a.client_id,m.remote_key,m.html_body
+            "SELECT a.id,a.email,a.secret,a.client_id,m.remote_key,m.html_body,m.sender
              FROM messages m JOIN accounts a ON a.id=m.account_id
              WHERE m.id=? AND a.id>0 AND a.provider='microsoft' AND m.remote_key IS NOT NULL
              AND m.demo=0 AND m.draft_key IS NULL AND m.folder<>'drafts'",
@@ -537,6 +553,7 @@ fn cached_message(db: &Connection, id: i64) -> Result<Option<CachedMessage>, Syn
                     },
                     key: r.get(4)?,
                     html: r.get(5)?,
+                    sender: r.get(6)?,
                 })
             },
         )
@@ -559,11 +576,89 @@ fn recheck_message(
         .ok_or(SyncError::WorkspaceChanged)
 }
 
+fn hydration_request(client: &Client, token: &str, url: Url) -> reqwest::blocking::RequestBuilder {
+    client
+        .get(url)
+        .bearer_auth(token)
+        .header("Prefer", PREFER_MESSAGE_HTML)
+        .timeout(HYDRATION_REQUEST_TIMEOUT)
+}
+
+enum HydrationResponse {
+    Body(Vec<u8>),
+    Status { code: u16, has_retry_after: bool },
+}
+
+#[derive(Deserialize)]
+struct HydratedMessage {
+    id: String,
+    body: Body,
+    from: Option<Recipient>,
+}
+
+fn fetch_message_body(
+    remote_id: &str,
+    mut get: impl FnMut(Url) -> Result<HydrationResponse, SyncError>,
+) -> Result<Option<HydratedMessage>, SyncError> {
+    let mut canonical = Url::parse(GRAPH).map_err(|_| SyncError::UnsafeLink)?;
+    canonical
+        .path_segments_mut()
+        .map_err(|_| SyncError::UnsafeLink)?
+        .extend(["v1.0", "me", "messages", remote_id]);
+    let mut url = canonical.clone();
+    url.query_pairs_mut().append_pair("$select", "id,body,from");
+
+    // Spend at most one transient retry and one query fallback per hydration.
+    let mut retried = false;
+    let bytes = loop {
+        match get(url.clone()) {
+            Ok(HydrationResponse::Body(bytes)) => break bytes,
+            Ok(HydrationResponse::Status { code: 404, .. }) => return Ok(None),
+            // Do not retry or use a fallback when Microsoft asks us to back off.
+            Ok(HydrationResponse::Status {
+                code,
+                has_retry_after: true,
+            }) => {
+                return Err(SyncError::ReaderGraphStatus(code));
+            }
+            Err(SyncError::ReaderGraph)
+            | Ok(HydrationResponse::Status {
+                code: 408 | 500 | 502 | 503 | 504,
+                ..
+            }) if !retried => {
+                retried = true;
+                std::thread::sleep(HYDRATION_RETRY_DELAY);
+            }
+            Ok(HydrationResponse::Status {
+                code: 400 | 500 | 501,
+                ..
+            }) if url != canonical => {
+                // The bare message endpoint returns the ID with the body, unlike $value.
+                url = canonical.clone();
+            }
+            Ok(HydrationResponse::Status { code, .. }) => {
+                return Err(SyncError::ReaderGraphStatus(code));
+            }
+            Err(error) => return Err(error),
+        }
+    };
+
+    if bytes.len() > MAX_PAGE_BYTES {
+        return Err(SyncError::ReaderInvalidMessage);
+    }
+    let value: HydratedMessage =
+        serde_json::from_slice(&bytes).map_err(|_| SyncError::ReaderInvalidMessage)?;
+    if value.id != remote_id || !value.body.supported() {
+        return Err(SyncError::ReaderInvalidMessage);
+    }
+    Ok(Some(value))
+}
+
 fn hydrate_message<T>(
     db: &mut Connection,
     id: i64,
     authorize: impl FnOnce(&Connection, &Account) -> Result<(String, T), SyncError>,
-    get: impl FnOnce(T, Url) -> Result<Option<Vec<u8>>, SyncError>,
+    mut get: impl FnMut(&T, Url) -> Result<HydrationResponse, SyncError>,
 ) -> Result<Option<String>, SyncError> {
     let Some(expected) = cached_message(db, id)? else {
         return Ok(None);
@@ -579,43 +674,39 @@ fn hydrate_message<T>(
     if let Some(html) = current.html() {
         return Ok(Some(html.into()));
     }
-    let mut url = Url::parse(GRAPH).map_err(|_| SyncError::UnsafeLink)?;
-    url.path_segments_mut()
-        .map_err(|_| SyncError::UnsafeLink)?
-        .extend(["v1.0", "me", "messages", remote_id]);
-    url.query_pairs_mut().append_pair("$select", "id,body");
-    let Some(bytes) = get(transport, url)? else {
-        return Ok(None);
-    };
-    #[derive(Deserialize)]
-    struct MessageBody {
-        id: String,
-        body: Body,
-    }
-    if bytes.len() > MAX_PAGE_BYTES {
-        return Err(SyncError::InvalidPage);
-    }
-    let value: MessageBody = serde_json::from_slice(&bytes).map_err(|_| SyncError::InvalidPage)?;
-    if value.id != remote_id || !value.body.supported() {
-        return Err(SyncError::InvalidPage);
-    }
-    let Some(html) = value.body.html() else {
+    let Some(message) = fetch_message_body(remote_id, |url| get(&transport, url))? else {
         return Ok(None);
     };
     let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let current = recheck_message(&tx, id, &expected, &secret)?;
-    if let Some(html) = current.html() {
-        return Ok(Some(html.into()));
+    if let Some(from) = message.from.as_ref().map(|from| &from.email_address)
+        && current.sender == expected.sender
+        && same_sender_address(&current.sender, &from.address)
+        && let Some(sender) = sender_with_name(&current.sender, from.name.as_deref())
+    {
+        register_keys(&tx)?;
+        if tx.execute(
+            "UPDATE messages SET sender=? WHERE id=? AND account_id=? AND remote_key=? AND sender=?",
+            params![sender, id, current.account.account_id, current.key, current.sender],
+        )? != 1 {
+            return Err(SyncError::WorkspaceChanged);
+        }
     }
-    // Do not rewrite plain text, flags, folders, attachment hints, or job state.
-    if tx.execute(
-        "UPDATE messages SET html_body=? WHERE id=? AND account_id=? AND remote_key=? AND html_body IS ?",
-        params![html, id, current.account.account_id, current.key, current.html],
-    )? != 1 {
-        return Err(SyncError::WorkspaceChanged);
+    let mut html = current.html().map(str::to_owned);
+    // Do not rewrite plain text, flags, folders, attachment hints, or provider jobs.
+    if html.is_none()
+        && let Some(fetched) = message.body.html()
+    {
+        if tx.execute(
+            "UPDATE messages SET html_body=? WHERE id=? AND account_id=? AND remote_key=? AND html_body IS ?",
+            params![fetched, id, current.account.account_id, current.key, current.html],
+        )? != 1 {
+            return Err(SyncError::WorkspaceChanged);
+        }
+        html = Some(message.body.content);
     }
     tx.commit()?;
-    Ok(Some(value.body.content))
+    Ok(html)
 }
 
 fn workspace_vault(path: &Path) -> Result<Vault, SyncError> {
@@ -894,6 +985,7 @@ struct Recipient {
 #[derive(Deserialize)]
 struct Address {
     address: String,
+    name: Option<String>,
 }
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -1356,8 +1448,14 @@ fn fetch_inbox(
     Ok(collected)
 }
 
-// The importer emits plain addr-specs, not arbitrary RFC 5322 display strings.
-// Derive the legacy trigger keys for exactly that representation.
+// Derive the same trigger keys for a plain addr-spec and an importer-formatted sender.
+fn sender_address_parts(value: &str) -> Option<(&str, &str)> {
+    match value.split_once(" <") {
+        Some((_, address)) => address_parts(address.strip_suffix('>')?),
+        None => address_parts(value),
+    }
+}
+
 fn address_parts(value: &str) -> Option<(&str, &str)> {
     let (local, domain) = value.rsplit_once('@')?;
     let atom = |c: char| c.is_ascii_alphanumeric() || "!#$%&'*+-/=?^_`{|}~".contains(c);
@@ -1417,23 +1515,71 @@ fn subject_key(value: &str) -> String {
 fn register_keys(db: &Connection) -> rusqlite::Result<()> {
     let flags = FunctionFlags::SQLITE_DETERMINISTIC | FunctionFlags::SQLITE_INNOCUOUS;
     db.create_scalar_function("inkwell_sender_key", 1, flags, |ctx| {
-        Ok(
-            address_parts(ctx.get_raw(0).as_str()?).map_or_else(String::new, |(local, domain)| {
+        Ok(sender_address_parts(ctx.get_raw(0).as_str()?).map_or_else(
+            String::new,
+            |(local, domain)| {
                 format!(
                     "{}@{}",
                     local.to_ascii_lowercase(),
                     domain.to_ascii_lowercase()
                 )
-            }),
-        )
+            },
+        ))
     })?;
     db.create_scalar_function("inkwell_domain_key", 1, flags, |ctx| {
-        Ok(address_parts(ctx.get_raw(0).as_str()?)
+        Ok(sender_address_parts(ctx.get_raw(0).as_str()?)
             .map_or_else(String::new, |(_, domain)| domain.to_ascii_lowercase()))
     })?;
     db.create_scalar_function("inkwell_subject_key", 1, flags, |ctx| {
         Ok(subject_key(ctx.get_raw(0).as_str()?))
     })
+}
+
+fn display_sender(from: Option<&Recipient>) -> Cow<'_, str> {
+    let Some(from) = from else {
+        return Cow::Borrowed("(Unknown sender)");
+    };
+    let Address { address, name } = &from.email_address;
+    if address.is_empty()
+        || address
+            .chars()
+            .any(|c| c.is_control() || matches!(c, '<' | '>'))
+    {
+        return Cow::Borrowed("(Unknown sender)");
+    }
+    sender_with_name(address, name.as_deref()).map_or(Cow::Borrowed(address), Cow::Owned)
+}
+
+fn same_sender_address(cached: &str, remote: &str) -> bool {
+    address_parts(cached)
+        .zip(address_parts(remote))
+        .is_some_and(
+            |((cached_local, cached_domain), (remote_local, remote_domain))| {
+                cached_local.eq_ignore_ascii_case(remote_local)
+                    && cached_domain.eq_ignore_ascii_case(remote_domain)
+            },
+        )
+}
+
+fn sender_with_name(address: &str, name: Option<&str>) -> Option<String> {
+    address_parts(address)?;
+    let name = name
+        .filter(|name| {
+            !name
+                .chars()
+                .any(|c| c.is_control() || matches!(c, '<' | '>'))
+        })
+        .map(str::trim)
+        .filter(|name| !name.is_empty() && !name.eq_ignore_ascii_case(address))?;
+    let name = if name.contains([',', ';', ':', '"', '\\', '@', '(', ')', '[', ']']) {
+        Cow::Owned(format!(
+            "\"{}\"",
+            name.replace('\\', "\\\\").replace('"', "\\\"")
+        ))
+    } else {
+        Cow::Borrowed(name)
+    };
+    Some(format!("{name} <{address}>"))
 }
 
 fn recipients(list: &[Recipient]) -> String {
@@ -1515,12 +1661,7 @@ fn apply_page(
                 continue;
             }
             let id = last_id.checked_add(1).ok_or(SyncError::Workspace)?;
-            let sender = message
-                .from
-                .as_ref()
-                .map(|sender| sender.email_address.address.as_str())
-                .filter(|address| !address.is_empty() && !address.chars().any(char::is_control))
-                .unwrap_or("(Unknown sender)");
+            let sender = display_sender(message.from.as_ref());
             let flagged = matches!(message.flag.flag_status, FlagStatus::Flagged);
             let count = insert.execute(params![
                 id,
@@ -1528,7 +1669,7 @@ fn apply_page(
                 format!("{}:graph:{}", expected.account.account_id, message.id),
                 expected.folder.placement(),
                 expected.folder.local_id,
-                sender,
+                sender.as_ref(),
                 recipients(&message.to_recipients),
                 recipients(&message.cc_recipients),
                 recipients(&message.bcc_recipients),
@@ -1599,6 +1740,10 @@ mod tests {
                 UPDATE messages SET sender_key=inkwell_sender_key(NEW.sender), domain_key=inkwell_domain_key(NEW.sender),
                     subject_key=inkwell_subject_key(NEW.subject) WHERE id=NEW.id;
             END;
+            CREATE TRIGGER message_collections_update AFTER UPDATE OF sender,subject ON messages BEGIN
+                UPDATE messages SET sender_key=inkwell_sender_key(NEW.sender), domain_key=inkwell_domain_key(NEW.sender),
+                    subject_key=inkwell_subject_key(NEW.subject) WHERE id=NEW.id;
+            END;
         "#).unwrap();
         register_keys(db).unwrap();
     }
@@ -1662,11 +1807,144 @@ mod tests {
         Ok((account.secret.clone(), ()))
     }
 
-    fn hydrated_response(id: &str, content_type: &str, content: &str) -> Vec<u8> {
-        serde_json::to_vec(
-            &json!({"id": id, "body": {"contentType": content_type, "content": content}}),
+    fn hydrated_response(id: &str, content_type: &str, content: &str) -> HydrationResponse {
+        HydrationResponse::Body(
+            serde_json::to_vec(
+                &json!({"id": id, "body": {"contentType": content_type, "content": content}}),
+            )
+            .unwrap(),
         )
-        .unwrap()
+    }
+
+    fn hydration_status(code: u16) -> HydrationResponse {
+        HydrationResponse::Status {
+            code,
+            has_retry_after: false,
+        }
+    }
+
+    #[test]
+    fn hydrate_retries_500_then_uses_canonical_graph_url_for_the_same_immutable_id() {
+        let client = graph_client().unwrap();
+        let mut db = Connection::open_in_memory().unwrap();
+        hydrate_fixture(&db);
+        let html = "<p>Canonical HTML</p>";
+        let mut responses = VecDeque::from([
+            hydration_status(500),
+            hydration_status(500),
+            hydrated_response("msg/+==", "html", html),
+        ]);
+        let mut requests = Vec::new();
+        assert_eq!(
+            hydrate_message(&mut db, 7, fixture_authorization, |_, url| {
+                // Build the actual request without sending it or opening a vault.
+                let request = hydration_request(&client, "mock-token", url)
+                    .build()
+                    .unwrap();
+                assert_eq!(request.method(), reqwest::Method::GET);
+                assert_eq!(
+                    request.headers()["Prefer"],
+                    "IdType=\"ImmutableId\", outlook.body-content-type=\"html\""
+                );
+                assert_eq!(request.timeout(), Some(&HYDRATION_REQUEST_TIMEOUT));
+                assert_eq!(request.url().origin().ascii_serialization(), GRAPH);
+                assert_eq!(request.url().path(), "/v1.0/me/messages/msg%2F+==");
+                requests.push(request.url().query_pairs().into_owned().collect::<Vec<_>>());
+                Ok(responses.pop_front().expect("unexpected request"))
+            }),
+            Ok(Some(html.into()))
+        );
+        let select = vec![("$select".into(), "id,body,from".into())];
+        assert_eq!(requests, [select.clone(), select, vec![]]);
+        assert_eq!(
+            db.query_row("SELECT html_body FROM messages WHERE id=7", [], |r| r
+                .get::<_, String>(0))
+                .unwrap(),
+            html
+        );
+    }
+
+    #[test]
+    fn hydrate_bounds_retries_and_does_not_retry_authorization_missing_mail_or_throttling() {
+        let status = |code| Ok(hydration_status(code));
+        for (responses, expected) in [
+            (
+                vec![status(500), status(500), status(500)],
+                Err(SyncError::ReaderGraphStatus(500)),
+            ),
+            (
+                vec![
+                    status(500),
+                    Ok(hydrated_response("id", "html", "<b>Retry</b>")),
+                ],
+                Ok(Some("<b>Retry</b>".into())),
+            ),
+            (
+                vec![Err(SyncError::ReaderGraph), status(502)],
+                Err(SyncError::ReaderGraphStatus(502)),
+            ),
+            (vec![status(401)], Err(SyncError::ReaderGraphStatus(401))),
+            (vec![status(403)], Err(SyncError::ReaderGraphStatus(403))),
+            (vec![status(404)], Ok(None)),
+            (vec![status(429)], Err(SyncError::ReaderGraphStatus(429))),
+            (
+                vec![Ok(HydrationResponse::Status {
+                    code: 503,
+                    has_retry_after: true,
+                })],
+                Err(SyncError::ReaderGraphStatus(503)),
+            ),
+        ] {
+            let mut responses = VecDeque::from(responses);
+            assert_eq!(
+                fetch_message_body("id", |_| responses.pop_front().expect("unexpected request"))
+                    .map(|message| message
+                        .and_then(|message| message.body.html().map(str::to_owned))),
+                expected
+            );
+            assert!(responses.is_empty());
+        }
+        assert!(
+            SyncError::ReaderGraphStatus(500)
+                .to_string()
+                .contains("formatted Outlook message (HTTP 500)")
+        );
+        assert!(
+            SyncError::GraphStatus(500)
+                .to_string()
+                .contains("Outlook folder request (HTTP 500)")
+        );
+    }
+
+    #[test]
+    fn hydrate_rejects_fallback_body_without_matching_identity() {
+        let mut db = Connection::open_in_memory().unwrap();
+        hydrate_fixture(&db);
+        let mut calls = 0;
+        assert_eq!(
+            hydrate_message(&mut db, 7, fixture_authorization, |_, url| {
+                calls += 1;
+                if url.query().is_some() {
+                    Ok(hydration_status(400))
+                } else {
+                    Ok(hydrated_response(
+                        "not-msg/+==",
+                        "html",
+                        "<b>Wrong message</b>",
+                    ))
+                }
+            }),
+            Err(SyncError::ReaderInvalidMessage)
+        );
+        assert_eq!(calls, 2);
+        assert!(
+            db.query_row(
+                "SELECT html_body IS NULL FROM messages WHERE id=7",
+                [],
+                |r| r.get::<_, bool>(0)
+            )
+            .unwrap()
+        );
     }
 
     #[test]
@@ -1678,14 +1956,14 @@ mod tests {
         let reader = inkwell_tauri::Workspace::open(&path).unwrap();
         assert_eq!(reader.message(7).unwrap().html_body, None);
         let html = "<p>Fetched <em>HTML</em></p><img src='https://example.test/remote.png'>";
-        let fetched = hydrate_message(&mut db, 7, fixture_authorization, |(), url| {
+        let fetched = hydrate_message(&mut db, 7, fixture_authorization, |_, url| {
             assert_eq!(url.origin().ascii_serialization(), GRAPH);
             assert_eq!(url.path(), "/v1.0/me/messages/msg%2F+==");
             assert_eq!(
                 url.query_pairs().into_owned().collect::<Vec<_>>(),
-                [("$select".into(), "id,body".into())]
+                [("$select".into(), "id,body,from".into())]
             );
-            Ok(Some(hydrated_response("msg/+==", "HTML", html)))
+            Ok(hydrated_response("msg/+==", "HTML", html))
         });
         assert_eq!(fetched, Ok(Some(html.into())));
         let message = reader.message(7).unwrap();
@@ -1714,14 +1992,19 @@ mod tests {
         let mut db = Connection::open_in_memory().unwrap();
         hydrate_fixture(&db);
         for (id, content_type, content, result) in [
-            ("other", "html", "<b>Wrong</b>", Err(SyncError::InvalidPage)),
+            (
+                "other",
+                "html",
+                "<b>Wrong</b>",
+                Err(SyncError::ReaderInvalidMessage),
+            ),
             ("msg/+==", "text", "<b>Literal text</b>", Ok(None)),
             ("msg/+==", "html", "  ", Ok(None)),
         ] {
             assert_eq!(
-                hydrate_message(&mut db, 7, fixture_authorization, |(), _| Ok(Some(
+                hydrate_message(&mut db, 7, fixture_authorization, |_, _| Ok(
                     hydrated_response(id, content_type, content)
-                ))),
+                )),
                 result
             );
         }
@@ -1758,6 +2041,86 @@ mod tests {
                     |_, _| unreachable!()
                 ),
                 Ok(None)
+            );
+        }
+    }
+
+    #[test]
+    fn hydrate_caches_sender_name_only_for_an_unchanged_matching_bare_address() {
+        for (initial_sender, graph_address, concurrent_change, body_type, expected_sender) in [
+            (
+                "Alice@EXAMPLE.test",
+                "alice@example.test",
+                None,
+                "html",
+                "Alice Example <Alice@EXAMPLE.test>",
+            ),
+            (
+                "Alice@EXAMPLE.test",
+                "alice@example.test",
+                None,
+                "text",
+                "Alice Example <Alice@EXAMPLE.test>",
+            ),
+            (
+                "Alice@EXAMPLE.test",
+                "someone@example.test",
+                None,
+                "html",
+                "Alice@EXAMPLE.test",
+            ),
+            (
+                "Alice@EXAMPLE.test",
+                "alice@example.test",
+                Some("ALICE@EXAMPLE.test"),
+                "html",
+                "ALICE@EXAMPLE.test",
+            ),
+            (
+                "Saved Name <Alice@EXAMPLE.test>",
+                "alice@example.test",
+                None,
+                "html",
+                "Saved Name <Alice@EXAMPLE.test>",
+            ),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("fixture.db");
+            let fixture = Connection::open(&path).unwrap();
+            hydrate_fixture(&fixture);
+            fixture
+                .execute("UPDATE messages SET sender=? WHERE id=7", [initial_sender])
+                .unwrap();
+            let mut db = writer(&path).unwrap();
+            let html = "<p>Body</p>";
+            assert_eq!(
+                hydrate_message(&mut db, 7, fixture_authorization, |_, _| {
+                    if let Some(sender) = concurrent_change {
+                        fixture
+                            .execute("UPDATE messages SET sender=? WHERE id=7", [sender])
+                            .unwrap();
+                    }
+                    Ok(HydrationResponse::Body(serde_json::to_vec(&json!({
+                    "id": "msg/+==", "body": {"contentType": body_type, "content": html},
+                    "from": {"emailAddress": {"name": "Alice Example", "address": graph_address}}
+                })).unwrap()))
+                }),
+                Ok((body_type == "html").then(|| html.to_owned()))
+            );
+            let cached: (String, String, String) = fixture
+                .query_row(
+                    "SELECT sender,sender_key,domain_key FROM messages WHERE id=7",
+                    [],
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                )
+                .unwrap();
+            assert_eq!(
+                cached,
+                (
+                    expected_sender.into(),
+                    "alice@example.test".into(),
+                    "example.test".into()
+                )
             );
         }
     }
@@ -1805,13 +2168,9 @@ mod tests {
             hydrate_fixture(&db);
             let concurrent = Connection::open(path).unwrap();
             assert_eq!(
-                hydrate_message(&mut db, 7, fixture_authorization, |(), _| {
+                hydrate_message(&mut db, 7, fixture_authorization, |_, _| {
                     concurrent.execute_batch(change).unwrap();
-                    Ok(Some(hydrated_response(
-                        "msg/+==",
-                        "html",
-                        "<p>Stale fetch</p>",
-                    )))
+                    Ok(hydrated_response("msg/+==", "html", "<p>Stale fetch</p>"))
                 }),
                 expected
             );
@@ -1836,6 +2195,63 @@ mod tests {
                     .unwrap(),
             )
         })
+    }
+
+    #[test]
+    fn caches_sender_names_without_changing_canonical_keys() {
+        let mut db = Connection::open_in_memory().unwrap();
+        schema(&db);
+        let cases = [
+            ("plain", json!(null), "Alice@EXAMPLE.test"),
+            (
+                "named",
+                json!("Alice Example"),
+                "Alice Example <Alice@EXAMPLE.test>",
+            ),
+            (
+                "punctuated",
+                json!("Example, Alice"),
+                "\"Example, Alice\" <Alice@EXAMPLE.test>",
+            ),
+            ("invalid", json!("Untrusted <sender>"), "Alice@EXAMPLE.test"),
+            ("controls", json!("Bad\r\nName"), "Alice@EXAMPLE.test"),
+            (
+                "repeated",
+                json!("alice@example.test"),
+                "Alice@EXAMPLE.test",
+            ),
+        ];
+        let messages = cases
+            .iter()
+            .map(|(id, name, _)| {
+                let mut value = message(id);
+                value["from"]["emailAddress"]["name"] = name.clone();
+                value
+            })
+            .collect::<Vec<_>>();
+        let expected = snapshot(&db, 1).unwrap();
+        let batch = fixture(vec![json!({"value": messages})]).unwrap();
+        assert_eq!(
+            apply(&mut db, &expected, batch).unwrap().inserted,
+            cases.len()
+        );
+        for (id, _, sender) in cases {
+            let row: (String, String, String) = db
+                .query_row(
+                    "SELECT sender,sender_key,domain_key FROM messages WHERE remote_key=?",
+                    [format!("1:graph:{id}")],
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                )
+                .unwrap();
+            assert_eq!(
+                row,
+                (
+                    sender.into(),
+                    "alice@example.test".into(),
+                    "example.test".into()
+                )
+            );
+        }
     }
 
     #[test]
