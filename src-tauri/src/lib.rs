@@ -15,6 +15,22 @@ pub mod vault;
 pub const SCHEMA: i64 = 22;
 pub const PAGE_SIZE: u32 = 50;
 
+const REMOTE_DESTINATION: &str =
+    "CASE WHEN local_folder_override=1 THEN local_destination_id ELSE remote_folder_id END";
+const REMOTE_VIEW_ROWS: &str = "folder IN ('inbox','remote')";
+const FOLDER_LIST: &str = "
+    SELECT 'inbox' AS key, 'Inbox' AS label, NULL AS account, 'inbox' AS well_known,
+           NULL AS remote_id, 0 AS position, NULL AS parent
+    UNION ALL SELECT 'starred', 'Starred', NULL, NULL, NULL, 1, NULL
+    UNION ALL SELECT 'sent', 'Sent', NULL, 'sentitems', NULL, 2, NULL
+    UNION ALL SELECT 'drafts', 'Drafts', NULL, 'drafts', NULL, 3, NULL
+    UNION ALL SELECT 'archive', 'Archive', NULL, 'archive', NULL, 4, NULL
+    UNION ALL SELECT 'trash', 'Trash', NULL, 'deleteditems', NULL, 5, NULL
+    UNION ALL SELECT 'local-'||id, name, 'Local folders', NULL, NULL, 6, CASE WHEN parent LIKE 'local-%' THEN parent END FROM local_folders
+    UNION ALL SELECT 'remote:'||f.id, f.path, a.email, f.well_known, f.id, 7, NULL
+      FROM remote_folders f JOIN accounts a ON f.account_id=a.id";
+const FOLDER_ORDER: &str = "position, account COLLATE NOCASE, label COLLATE NOCASE, key";
+
 #[derive(Debug)]
 pub enum StoreError {
     Missing,
@@ -117,15 +133,20 @@ impl Workspace {
         let events = self.collect(&format!("SELECT title,location,substr(start,1,10) FROM ({event_query}) ORDER BY start DESC,id DESC LIMIT 25"), [&pattern], hit)?;
         let key = query.to_lowercase();
         let folders = self
-            .folders()?
+            .collect(
+                &format!("SELECT label, account, key FROM ({FOLDER_LIST}) ORDER BY {FOLDER_ORDER}"),
+                [],
+                |r| {
+                    Ok(WorkspaceHit {
+                        title: r.get(0)?,
+                        detail: r.get::<_, Option<String>>(1)?.unwrap_or_default(),
+                        target: r.get(2)?,
+                    })
+                },
+            )?
             .into_iter()
-            .filter(|f| f.label.to_lowercase().contains(&key))
+            .filter(|f| f.title.to_lowercase().contains(&key))
             .take(25)
-            .map(|f| WorkspaceHit {
-                title: f.label,
-                detail: f.account.unwrap_or_default(),
-                target: f.key,
-            })
             .collect();
         Ok(WorkspaceResults {
             contacts,
@@ -162,6 +183,9 @@ pub struct Folder {
     pub key: String,
     pub label: String,
     pub account: Option<String>,
+    pub unread: u64,
+    pub role: Option<String>,
+    pub parent: Option<String>,
 }
 #[derive(Serialize)]
 pub struct MessageRow {
@@ -225,24 +249,41 @@ impl Workspace {
     }
 
     pub fn folders(&self) -> Result<Vec<Folder>> {
-        let mut folders: Vec<_> = [
-            ("inbox", "Inbox"),
-            ("starred", "Starred"),
-            ("sent", "Sent"),
-            ("drafts", "Drafts"),
-            ("archive", "Archive"),
-            ("trash", "Trash"),
-        ]
-        .into_iter()
-        .map(|(key, label)| Folder {
-            key: key.into(),
-            label: label.into(),
-            account: None,
-        })
-        .collect();
-        folders.extend(self.collect("SELECT 'local-'||id, name, 'Local folders' FROM local_folders ORDER BY name COLLATE NOCASE", [], folder_row)?);
-        folders.extend(self.collect("SELECT 'remote:'||f.id, f.path, a.email FROM remote_folders f JOIN accounts a ON f.account_id=a.id ORDER BY a.email COLLATE NOCASE, f.path COLLATE NOCASE", [], folder_row)?);
-        Ok(folders)
+        // Aggregate cached unread rows once, using the same placement as the exact-folder view.
+        self.collect(
+            &format!(
+                "WITH folders AS ({FOLDER_LIST}),
+                placement AS MATERIALIZED (
+                    SELECT folder, CASE WHEN {REMOTE_VIEW_ROWS} THEN {REMOTE_DESTINATION} END AS destination,
+                           count(*) AS unread, count(CASE WHEN starred=1 THEN 1 END) AS starred
+                    FROM messages WHERE unread=1 GROUP BY folder, destination
+                ),
+                folder_counts AS (SELECT folder, sum(unread) AS unread FROM placement GROUP BY folder),
+                remote_counts AS (
+                    SELECT destination, sum(unread) AS unread FROM placement
+                    WHERE destination IS NOT NULL GROUP BY destination
+                ),
+                role_counts AS (
+                    SELECT rf.well_known, sum(rc.unread) AS unread FROM remote_counts rc
+                    JOIN remote_folders rf ON rf.id=rc.destination
+                    WHERE rf.well_known IN ('archive','sentitems') GROUP BY rf.well_known
+                )
+                SELECT f.key, f.label, f.account, f.well_known,
+                       CASE WHEN f.key='starred' THEN (
+                                SELECT coalesce(sum(starred), 0) FROM placement WHERE folder!='trash'
+                            )
+                            WHEN f.remote_id IS NOT NULL THEN coalesce(rc.unread, 0)
+                            ELSE coalesce(fc.unread, 0) + coalesce(sc.unread, 0) END,
+                       f.parent
+                FROM folders f
+                LEFT JOIN folder_counts fc ON fc.folder=f.key
+                LEFT JOIN remote_counts rc ON rc.destination=f.remote_id
+                LEFT JOIN role_counts sc ON f.key IN ('archive','sent') AND sc.well_known=f.well_known
+                ORDER BY {FOLDER_ORDER}"
+            ),
+            [],
+            folder_row,
+        )
     }
 
     pub fn messages(&self, folder: &str, search: &str, offset: u32) -> Result<MessagePage> {
@@ -269,8 +310,6 @@ impl Workspace {
     ) -> Result<MessagePage> {
         let mut bindings: Vec<Value> = Vec::new();
         let mut cte = "";
-        let destination =
-            "CASE WHEN local_folder_override=1 THEN local_destination_id ELSE remote_folder_id END";
         let (mut clause, value) = match folder {
             "starred" => ("starred=1 AND folder!='trash'".into(), None),
             "archive" | "sent" => {
@@ -281,13 +320,13 @@ impl Workspace {
                 };
                 (
                     format!(
-                        "(folder='{folder}' OR (folder IN ('inbox','remote') AND {destination} IN (SELECT id FROM remote_folders WHERE well_known='{role}')))"
+                        "(folder='{folder}' OR ({REMOTE_VIEW_ROWS} AND {REMOTE_DESTINATION} IN (SELECT id FROM remote_folders WHERE well_known='{role}')))"
                     ),
                     None,
                 )
             }
             _ if folder.starts_with("remote:") => (
-                format!("{destination}=? AND folder IN ('inbox','remote')"),
+                format!("{REMOTE_DESTINATION}=? AND {REMOTE_VIEW_ROWS}"),
                 Some(
                     folder[7..]
                         .parse::<i64>()
@@ -321,7 +360,7 @@ impl Workspace {
                     SELECT id FROM local_folders WHERE parent=? OR parent IN (SELECT 'remote:'||id FROM tree)
                     UNION SELECT c.id FROM local_folders c JOIN local p ON c.parent='local-'||p.id
                   ) ";
-                clause = format!("({clause} OR ({destination} IN (SELECT id FROM tree) AND folder IN ('inbox','remote'))
+                clause = format!("({clause} OR ({REMOTE_DESTINATION} IN (SELECT id FROM tree) AND {REMOTE_VIEW_ROWS})
                     OR folder IN (SELECT 'local-'||id FROM local))");
                 bindings.splice(
                     0..0,
@@ -467,9 +506,23 @@ impl Workspace {
     }
 }
 fn folder_row(row: &Row<'_>) -> Result<Folder> {
+    let well_known: Option<String> = row.get(3)?;
+    let role = match well_known.as_deref() {
+        Some("inbox") => Some("inbox"),
+        Some("drafts") => Some("drafts"),
+        Some("sentitems") => Some("sent"),
+        Some("junkemail") => Some("junk"),
+        Some("deleteditems") => Some("trash"),
+        Some("archive") => Some("archive"),
+        Some("outbox") => Some("outbox"),
+        _ => None,
+    };
     Ok(Folder {
         key: row.get(0)?,
         label: row.get(1)?,
         account: row.get(2)?,
+        unread: row.get::<_, i64>(4)? as u64,
+        role: role.map(str::to_owned),
+        parent: row.get(5)?,
     })
 }

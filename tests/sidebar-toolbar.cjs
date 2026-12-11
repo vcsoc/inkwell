@@ -30,9 +30,11 @@ const { app } = require('../src-tauri/tauri.conf.json');
         switch (command) {
           case 'folders': return [
             { key: 'inbox', label: 'Inbox' },
-            { key: 'local-92', label: 'Projects/Research/Notes', account: 'Local folders' },
-            { key: 'remote:371', label: 'Projects / Receipts', account: 'work@example.test' },
-            { key: 'remote:5', label: 'Projects', account: 'work@example.test' },
+            { key: 'local-91', label: 'Projects', account: 'Local folders' },
+            { key: 'local-92', label: 'Research/Notes', account: 'Local folders', parent: 'local-91' },
+            { key: 'remote:371', label: 'Projects / Receipts', account: 'work@example.test', unread: 17 },
+            { key: 'remote:5', label: 'Projects', account: 'work@example.test', unread: 3 },
+            { key: 'remote:8', label: 'Inbox', account: 'work@example.test', role: 'inbox', unread: 5486 },
             { key: 'remote:92', label: 'Projects/Receipts', account: 'other@example.test' },
           ];
           case 'messages': f.messages.push(args); return { rows: [], more: false };
@@ -59,7 +61,7 @@ const { app } = require('../src-tauri/tauri.conf.json');
     await waitFolder('inbox');
     for (const [label, hidden, toggle] of [
       ['Workspace', button('Calendar'), 'Workspace'],
-      ['Mail folders', folder('Inbox'), 'Mail folders'],
+      ['Mail folders', within(folders.getByRole('group', { name: 'Mail folders', exact: true }), 'Inbox'), 'Mail folders'],
       ['Local folders', folder('Notes'), 'Local folders'],
       ['work@example.test', within(work, 'Receipts'), 'work@example.test'],
     ]) {
@@ -74,9 +76,16 @@ const { app } = require('../src-tauri/tauri.conf.json');
     await folder('Notes').click();
     await waitFolder('local-92');
     assert.equal(await folder('Notes').getAttribute('aria-current'), 'true');
-    await within(work, 'Projects').click();
+    const workInbox = within(work, 'Inbox');
+    assert.equal(await work.getByRole('button', { name: 'Inbox', exact: true }).locator('.glyph-inbox').count(), 1);
+    assert.equal(await workInbox.locator('.folder-count').textContent(), '5486');
+    assert.equal(await folders.evaluate((el) => getComputedStyle(el).backgroundColor), 'rgb(37, 37, 38)');
+    const projects = within(work, 'Projects');
+    await projects.click();
     await waitFolder('remote:5');
+    assert.equal(await projects.locator('.folder-count').textContent(), '3');
     await within(work, 'Collapse Projects subfolders').click();
+    assert.equal(await projects.locator('.folder-count-rollup').textContent(), '20');
     await within(work, 'Receipts').waitFor({ state: 'hidden' });
     await within(other, 'Receipts').click();
     await waitFolder('remote:92');

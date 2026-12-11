@@ -64,6 +64,114 @@ fn remote_image_permission_is_per_message_persistent_and_revocable() {
 }
 
 #[test]
+fn folder_roles_and_cached_unread_match_exact_folder_placement() {
+    let dir = tempdir().unwrap();
+    let path = dir.path().join("inkwell.db");
+    let writer = Connection::open(&path).unwrap();
+    writer.execute_batch(
+        "PRAGMA user_version=22;
+         PRAGMA journal_mode=WAL;
+         CREATE TABLE accounts(id INTEGER PRIMARY KEY, email TEXT);
+         CREATE TABLE remote_folders(id INTEGER PRIMARY KEY, account_id INTEGER, path TEXT,
+             well_known TEXT, remote_id TEXT, parent_remote_id TEXT, unread_count INTEGER DEFAULT 999);
+         CREATE TABLE local_folders(id INTEGER PRIMARY KEY, name TEXT, parent TEXT);
+         CREATE TABLE messages(id INTEGER PRIMARY KEY, folder TEXT, sender TEXT DEFAULT 'A',
+             subject TEXT DEFAULT 'Title', date TEXT DEFAULT '', unread INTEGER, starred INTEGER DEFAULT 0,
+             remote_folder_id INTEGER, local_destination_id INTEGER, local_folder_override INTEGER);
+         INSERT INTO accounts VALUES (1,'account@example.test');
+         INSERT INTO remote_folders(id,account_id,path,well_known,remote_id,parent_remote_id) VALUES
+           (10,1,'Incoming','inbox','in',''), (11,1,'Old mail','archive','arch',''),
+           (12,1,'Old mail / Spam','', 'child','arch'), (13,1,'Outgoing','sentitems','sent',''),
+           (14,1,'Borradores','drafts','draft',''), (15,1,'Spam','junkemail','junk',''),
+           (16,1,'Deleted','deleteditems','trash',''), (17,1,'Pending','outbox','out',''),
+           (18,1,'Mystery','unrecognized','misc',''), (19,1,'Trash',NULL,'custom','');
+         INSERT INTO local_folders VALUES (1,'Archive','remote:11'), (2,'Child','local-1'), (3,'Empty','inbox');
+         INSERT INTO messages(id,folder,unread,starred,remote_folder_id,local_destination_id,local_folder_override) VALUES
+           (1,'inbox',1,0,10,NULL,0),
+           (2,'remote',1,1,10,11,1),
+           (3,'local-1',1,0,11,NULL,1),
+           (4,'remote',1,0,11,NULL,1),
+           (5,'remote',1,1,12,NULL,0),
+           (6,'remote',0,1,11,NULL,0),
+           (7,'remote',1,1,13,11,0),
+           (8,'sent',1,0,13,NULL,0),
+           (9,'trash',1,1,13,11,1),
+           (10,'drafts',1,0,NULL,NULL,0),
+           (11,'archive',1,0,11,NULL,0),
+           (12,'local-2',1,0,NULL,NULL,1),
+           (13,'remote',1,0,15,NULL,0),
+           (14,'inbox',1,0,10,11,1);",
+    ).unwrap();
+    let db = Workspace::open(&path).unwrap();
+    let folders = db.folders().unwrap();
+    let expected = [
+        ("inbox", 2, Some("inbox")),
+        ("starred", 3, None),
+        ("sent", 2, Some("sent")),
+        ("drafts", 1, Some("drafts")),
+        ("archive", 3, Some("archive")),
+        ("trash", 1, Some("trash")),
+        ("remote:10", 1, Some("inbox")),
+        ("remote:11", 2, Some("archive")),
+        ("remote:12", 1, None),
+        ("remote:13", 1, Some("sent")),
+        ("remote:14", 0, Some("drafts")),
+        ("remote:15", 1, Some("junk")),
+        ("remote:16", 0, Some("trash")),
+        ("remote:17", 0, Some("outbox")),
+        ("remote:18", 0, None),
+        ("remote:19", 0, None),
+        ("local-1", 1, None),
+        ("local-2", 1, None),
+        ("local-3", 0, None),
+    ];
+    assert_eq!(folders.len(), expected.len());
+    for (key, unread, role) in expected {
+        let folder = folders.iter().find(|folder| folder.key == key).unwrap();
+        assert_eq!(folder.unread, unread, "{key}");
+        assert_eq!(folder.role.as_deref(), role, "{key}");
+        let page = db.messages(key, "", 0).unwrap();
+        assert!(!page.more);
+        assert_eq!(
+            page.rows.iter().filter(|row| row.unread).count() as u64,
+            unread,
+            "{key} badge must match its exact-folder view"
+        );
+    }
+    let serialized =
+        serde_json::to_value(folders.iter().find(|f| f.key == "remote:15").unwrap()).unwrap();
+    assert_eq!(
+        serialized,
+        serde_json::json!({"key":"remote:15", "label":"Spam", "account":"account@example.test", "unread":1, "role":"junk", "parent":null})
+    );
+    assert_eq!(
+        folders
+            .iter()
+            .find(|f| f.key == "local-2")
+            .unwrap()
+            .parent
+            .as_deref(),
+        Some("local-1")
+    );
+    writer
+        .execute("UPDATE messages SET unread=0 WHERE id=2", [])
+        .unwrap();
+    let folders = db.folders().unwrap();
+    assert_eq!(
+        folders
+            .iter()
+            .find(|f| f.key == "remote:11")
+            .unwrap()
+            .unread,
+        1
+    );
+    assert_eq!(
+        folders.iter().find(|f| f.key == "archive").unwrap().unread,
+        2
+    );
+}
+
+#[test]
 fn reads_bookmarked_folders_and_existing_wal_without_mutating_the_store() {
     let dir = tempdir().unwrap();
     let path = dir.path().join("inkwell.db");

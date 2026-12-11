@@ -29,7 +29,11 @@ const navPaths = {
   drafts: 'M5 3h9l5 5v13H5zM14 3v6h5M8 13h8m-8 4h6',
   archive: 'M4 4h16v5H4zM6 9v12h12V9m-8 4h4',
   trash: 'M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13m-8 4v5m4-5v5',
-  folder: 'M3 7V5h6l2 2h10v13H3z',
+  folder: 'M3 7V5h7l3 3h8v12H3zM3 10h18',
+  account: 'M2 5h15v12H2zM2 6l7.5 6L17 6m5 9a3 3 0 1 0-6 0 3 3 0 0 0 6 0zm-7 7c0-3 2-4 4-4s4 1 4 4',
+  local: 'M3 7V5h7l3 3h8v12H3zM3 10h18m-13 5h8',
+  junk: 'M12 22c-5 0-8-3-8-7 0-3 2-5 4-7 0 3 1 3 1 3 2-2 3-5 3-9 4 3 6 7 6 10l2-2c1 2 1 3 1 5 0 4-4 7-9 7z',
+  outbox: 'M3 14l3-8h12l3 8v6H3zM3 14h5l2 3h4l2-3h5M12 13V2m-3 3 3-3 3 3',
 };
 function lineIcon(d, className) {
   const ns = 'http://www.w3.org/2000/svg';
@@ -38,7 +42,7 @@ function lineIcon(d, className) {
   icon.setAttribute('viewBox', '0 0 24 24');
   icon.setAttribute('aria-hidden', 'true');
   icon.setAttribute('focusable', 'false');
-  icon.classList.add(className);
+  icon.classList.add(...className.split(' '));
   path.setAttribute('d', d);
   icon.append(path);
   return icon;
@@ -53,12 +57,12 @@ function decorateNavigation(row, label, key) {
 const closedNavigation = new Set();
 const folderRows = new Map();
 let disclosureId = 0;
-function disclosure(key, label, target, button = element('button')) {
+function disclosure(key, label, target, button = element('button'), onChange = () => {}) {
   button.classList.add('navigation-disclosure');
   button.type = 'button';
   if (!target.id) target.id = `navigation-group-${++disclosureId}`;
   button.setAttribute('aria-controls', target.id);
-  button.append(lineIcon('m9 5 7 7-7 7', 'nav-icon'));
+  button.prepend(lineIcon('m9 5 7 7-7 7', 'nav-icon disclosure-icon'));
   function setOpen(open) {
     if (open) closedNavigation.delete(key);
     else closedNavigation.add(key);
@@ -66,17 +70,21 @@ function disclosure(key, label, target, button = element('button')) {
     button.setAttribute('aria-expanded', String(open));
     button.setAttribute('aria-label', `${open ? 'Collapse' : 'Expand'} ${label}`);
     button.title = button.getAttribute('aria-label');
+    onChange(open);
   }
   setOpen(!closedNavigation.has(key));
   button.onclick = () => setOpen(target.hidden);
   return { button, open: () => setOpen(true) };
 }
-function sectionHeading(key, label, target) {
+function sectionHeading(key, label, target, icon) {
   const heading = element('h2', null, 'section-heading');
   const caption = element('span', label, 'section-label');
   caption.title = `Double-click to expand or collapse ${label}`;
   const control = disclosure(key, label, target);
-  heading.append(caption, control.button);
+  if (icon) {
+    heading.classList.add('folder-section');
+    heading.append(control.button, lineIcon(navPaths[icon], `nav-icon folder-glyph glyph-${icon}`), caption);
+  } else heading.append(caption, control.button);
   heading.ondblclick = (event) => {
     if (!control.button.contains(event.target)) control.button.click();
   };
@@ -89,26 +97,52 @@ function markFolder(reveal = false) {
     if (current && reveal) parents.forEach((open) => open());
   }
 }
+const folderRanks = ['inbox', 'drafts', 'sent', 'junk', 'trash', 'archive', 'outbox'];
+const folderCollator = new Intl.Collator(undefined, { numeric: true, sensitivity: 'base' });
+let folderBadgeId = 0;
+const unreadCount = (folder) => Number.isSafeInteger(folder?.unread) && folder.unread > 0 ? folder.unread : 0;
 function folders() {
   const groups = new Map();
+  const byKey = new Map(state.folders.map((folder) => [folder.key, folder]));
+  const splitPath = (label) => label.split('/').map((segment) => segment.trim()).filter(Boolean);
+  function localPath(folder) {
+    const chain = [folder];
+    const seen = new Set([folder.key]);
+    while (chain.length < 32) {
+      const parent = byKey.get(chain.at(-1).parent);
+      if (!parent?.key.startsWith('local-') || seen.has(parent.key)) break;
+      seen.add(parent.key);
+      chain.push(parent);
+    }
+    return chain.reverse().flatMap(({ label }) => splitPath(label));
+  }
   for (const folder of state.folders) {
     const kind = folder.key.startsWith('local-') ? 'local' : folder.account ? 'account' : 'built-in';
     const groupKey = JSON.stringify([kind, folder.account]);
-    if (!groups.has(groupKey)) groups.set(groupKey, { label: folder.account || 'Mail folders', nodes: new Map() });
-    let branch = groups.get(groupKey);
-    const parts = kind === 'built-in' ? [folder.label] : folder.label.split('/').map((segment) => segment.trim()).filter(Boolean);
+    if (!groups.has(groupKey)) groups.set(groupKey, { kind, label: folder.account || 'Mail folders', nodes: new Map() });
+    const group = groups.get(groupKey);
+    let branch = group;
+    const parts = kind === 'built-in' ? [folder.label] : kind === 'local' ? localPath(folder) : splitPath(folder.label);
     if (!parts.length) parts.push(folder.label);
     for (const part of parts) {
-      if (!branch.nodes.has(part)) branch.nodes.set(part, { folders: [], nodes: new Map() });
+      if (!branch.nodes.has(part)) branch.nodes.set(part, { folders: [], nodes: new Map(), descendantsUnread: 0 });
+      if (branch !== group) branch.descendantsUnread += unreadCount(folder);
       branch = branch.nodes.get(part);
     }
     // Only real records can be selected; missing ancestors are disclosure-only.
     branch.folders.push(folder);
   }
   const contents = document.createDocumentFragment();
+  contents.append(element('h2', 'All Folders', 'folder-tree-title'));
   folderRows.clear();
-  function renderBranches(target, nodes, path, parents, depth) {
-    for (const [part, branch] of nodes) {
+  const rank = (branch) => {
+    const index = folderRanks.indexOf(branch.folders[0]?.role);
+    return index < 0 ? folderRanks.length : index;
+  };
+  function renderBranches(target, nodes, path, parents, depth, keepOrder = false) {
+    const ordered = [...nodes];
+    if (!keepOrder) ordered.sort(([a, left], [b, right]) => (depth === 0 ? rank(left) - rank(right) : 0) || folderCollator.compare(a, b));
+    for (const [part, branch] of ordered) {
       const branchPath = [...path, part];
       const fullPath = branchPath.slice(1).join('/');
       const label = part || '/';
@@ -120,17 +154,37 @@ function folders() {
         entry.dataset.depth = String(Math.min(depth, 4));
         const row = element('button', null, 'folder');
         row.type = 'button';
-        decorateNavigation(row, label, folder?.key);
-        row.title = folder?.account ? `${folder.account}: ${folder.label}` : fullPath;
+        const role = folder?.role ?? folder?.key;
+        const glyph = Object.hasOwn(navPaths, role) ? role : 'folder';
+        decorateNavigation(row, label, glyph);
+        row.querySelector('svg').classList.add('folder-glyph', `glyph-${glyph}`);
+        const badge = element('span', null, 'folder-count');
+        badge.id = `folder-unread-${++folderBadgeId}`;
+        row.append(badge);
+        const ownUnread = unreadCount(folder);
+        const updateBadge = (open) => {
+          const descendants = open || index !== 0 ? 0 : branch.descendantsUnread;
+          const count = ownUnread + descendants;
+          const detail = count ? `${count} unread${descendants ? ' including subfolders' : ''}` : '';
+          if (folder) row.title = `${folder.account ? `${folder.account}: ${folder.label}` : fullPath}${detail ? ` - ${detail}` : ''}`;
+          badge.textContent = String(count);
+          badge.hidden = !count;
+          badge.setAttribute('aria-label', detail);
+          badge.classList.toggle('folder-count-rollup', descendants > 0);
+          row.classList.toggle('folder-has-unread', ownUnread > 0);
+          if (count) row.setAttribute('aria-describedby', badge.id);
+          else row.removeAttribute('aria-describedby');
+        };
+        updateBadge(true);
         if (folder) {
           row.onclick = () => select('mail', folder.key);
           folderRows.set(folder.key, { button: row, parents });
         } else row.classList.add('virtual-folder');
         entry.append(row);
         if (index === 0 && children) {
-          control = disclosure(JSON.stringify(branchPath), `${fullPath || '/'} subfolders`, children, folder ? undefined : row);
-          if (folder) entry.append(control.button);
-        }
+          control = disclosure(JSON.stringify(branchPath), `${fullPath || '/'} subfolders`, children, folder ? undefined : row, updateBadge);
+          if (folder) entry.prepend(control.button);
+        } else if (folder) entry.prepend(element('span', null, 'folder-toggle-spacer'));
         target.append(entry);
       }
       if (children) {
@@ -139,12 +193,13 @@ function folders() {
       }
     }
   }
-  for (const [key, group] of groups) {
+  const groupRank = { account: 0, local: 1, 'built-in': 2 };
+  for (const [key, group] of [...groups].sort(([, a], [, b]) => groupRank[a.kind] - groupRank[b.kind])) {
     const children = element('div', null, 'folder-children');
     children.setAttribute('role', 'group');
     children.setAttribute('aria-label', group.label);
-    const header = sectionHeading(key, group.label, children);
-    renderBranches(children, group.nodes, [key], [header.open], 0);
+    const header = sectionHeading(key, group.label, children, group.kind === 'account' ? 'account' : group.kind === 'local' ? 'local' : 'folder');
+    renderBranches(children, group.nodes, [key], [header.open], 0, group.kind === 'built-in');
     contents.append(header.heading, children);
   }
   $('folders').replaceChildren(contents);

@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.0-alpha.16
+
+- Restyled All Folders with a compact dark tree, account-first ordering, colored folder icons, and cached unread badges. Collapsed branches roll up unread messages from their subfolders.
+
 ## 0.2.0-alpha.15
 
 - Organized mail folders in collapsible trees with double-click section headers and keyboard-accessible disclosure controls.
