@@ -38,7 +38,7 @@ const path = require('node:path');
         if (name === 'message') return {
           subject: args.id === 1 ? 'Fixture message' : args.id === 2 ? 'Second message' : 'Plain fixture', sender: 'Fixture Sender <sender@example.test>',
           recipient: 'you@example.test', date: '2026-01-01', body: args.id === 2 ? '[Merchant]<https://na01.safelinks.protection.outlook.com/?url=https%3A%2F%2Fmerchant.example.test%2F&token=' + 'x'.repeat(240) + '>' : 'Fixture notes',
-          html_body: args.id !== 1 ? null : `<p><strong>Formatted fixture</strong><img src="https://images.example.test/${args.id}.gif" alt="Fixture image"
+          html_body: args.id !== 1 ? null : `<table><tr><td width="120" height="100" background="https://images.example.test/cell.gif">Item</td></tr></table><p><strong>Formatted fixture</strong><img src="https://images.example.test/${args.id}.gif" alt="Fixture image"
             srcset="https://images.example.test/blocked-srcset.gif 2x" style="background:url(https://images.example.test/blocked-style.gif)"></p>
             <img src="http://images.example.test/blocked-http.gif"><iframe src="https://images.example.test/blocked-frame"></iframe>
             <form><input autofocus></form><a href="https://images.example.test/blocked-link">Link label</a>`,
@@ -274,7 +274,8 @@ const path = require('node:path');
     await openMail('Fixture message');
     await loadImages.waitFor();
     assert.equal(await page.locator('.message-formatted strong').textContent(), 'Formatted fixture');
-    assert.equal(await page.locator('.message-formatted :is(a, iframe, form, [style], [srcset])').count(), 0);
+    assert.equal(await page.locator('.message-formatted :is(a, iframe, form, [style*="url"], [background], [srcset])').count(), 0);
+    assert.equal(await page.locator('.mail-image-cell').evaluate(cell => cell.style.width), '120px');
     assert.equal(await messageImage.count(), 0);
     await button('Show plain text').click();
     assert.equal(await page.getByText('Fixture notes', { exact: true }).isVisible(), true);
@@ -289,7 +290,9 @@ const path = require('node:path');
     await page.evaluate(() => { window.failImageSave = false; });
     await loadImages.click();
     await page.waitForFunction(() => document.querySelector('.message-formatted img')?.naturalWidth === 1);
-    assert.deepEqual(requested, [{ path: '/1.gif', referrer: undefined }]);
+    await page.waitForFunction(() => document.querySelectorAll('.message-formatted img').length === 2 && [...document.querySelectorAll('.message-formatted img')].every(img => img.naturalWidth === 1));
+    assert.deepEqual(requested.map(r => r.path).sort(), ['/1.gif', '/cell.gif']);
+    assert.equal(await page.locator('.mail-cell-background').count(), 1);
     const footer = page.getByRole('contentinfo', { name: 'Workspace activity' });
     const footerBox = await footer.boundingBox();
     assert.equal(Math.round(footerBox.y + footerBox.height), page.viewportSize().height);
@@ -329,9 +332,13 @@ const path = require('node:path');
     await openMail('Fixture message');
     await loadImages.waitFor();
     assert.equal(await messageImage.count(), 0);
-    assert.ok(requested.every(({ path, referrer }) => path === '/1.gif' && referrer === undefined));
+    assert.ok(requested.every(({ path, referrer }) => ['/1.gif', '/cell.gif'].includes(path) && referrer === undefined));
     const firstCard = page.locator('.mail-card').filter({ hasText: 'Fixture message' });
     await firstCard.getByRole('img', { name: 'Has attachments' }).waitFor();
+    const junk = firstCard.getByRole('button', { name: 'Mark as junk' });
+    assert.equal(await junk.getAttribute('title'), 'Mark as junk');
+    await junk.click();
+    await page.waitForFunction(() => window.quickFixture?.action === 'junk');
     await firstCard.getByRole('button', { name: 'Flag email' }).click();
     await page.waitForFunction(() => window.quickFixture?.action === 'set_flagged' && window.quickFixture.flagged);
     await page.getByLabel('Mail from date').fill('2026-01-01');

@@ -178,6 +178,7 @@ pub struct MailFilters {
     pub to: Option<String>,
     pub oldest: bool,
     pub threaded: bool,
+    pub grouping: Option<String>,
     pub thread: Option<String>,
 }
 impl MailFilters {
@@ -476,6 +477,16 @@ impl Workspace {
         let columns = format!(
             "id,sender,subject,date,unread,starred,{attachment_status},({local}),{outlook},(folder='trash' OR EXISTS(SELECT 1 FROM remote_folders WHERE id=messages.remote_folder_id AND well_known='deleteditems')),{flagged},{pinned} AS preview_pinned"
         );
+        let sort = match filters.grouping.as_deref() {
+            Some("sender-asc") => {
+                format!("inkwell_search_key(trim(sender)) ASC,preview_pinned DESC,{order}")
+            }
+            Some("sender-desc") => {
+                format!("inkwell_search_key(trim(sender)) DESC,preview_pinned DESC,{order}")
+            }
+            Some("timeline") => "date DESC,id DESC".to_owned(),
+            _ => format!("preview_pinned DESC,{order}"),
+        };
         // Rank the full filtered result before paging, so distant replies stay together.
         let sql = if filters.threaded && filters.thread.is_none() {
             format!("{cte}SELECT * FROM (SELECT {columns}, ink_thread,
@@ -483,10 +494,10 @@ impl Workspace {
                 row_number() OVER (groupset ORDER BY CAST({pinned} AS INTEGER) DESC,{order}) AS position
                 FROM (SELECT *,inkwell_thread(subject,id) AS ink_thread FROM messages WHERE {clause}) AS messages
                 WINDOW groupset AS (PARTITION BY ink_thread)) WHERE position=1
-                ORDER BY preview_pinned DESC,{order} LIMIT ? OFFSET ?")
+                ORDER BY {sort} LIMIT ? OFFSET ?")
         } else {
             format!(
-                "{cte}SELECT {columns},NULL,1,unread FROM messages WHERE {clause} ORDER BY preview_pinned DESC,{order} LIMIT ? OFFSET ?"
+                "{cte}SELECT {columns},NULL,1,unread FROM messages WHERE {clause} ORDER BY {sort} LIMIT ? OFFSET ?"
             )
         };
         let mut statement = self.0.prepare(&sql)?;

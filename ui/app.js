@@ -414,6 +414,11 @@ function mailRow(data) {
     if (pressed != null) control.setAttribute('aria-pressed', String(Boolean(pressed)));
     actions.append(control);
   }
+  quick('Mark as junk', 'junk', () => messageActions(data, row).junk?.());
+  if (!data.outlook_account) {
+    actions.lastElementChild.disabled = true;
+    actions.lastElementChild.title = 'Mark as junk requires an Outlook mailbox';
+  }
   quick(data.pinned ? 'Unpin email' : 'Pin email', 'pin', () => messageActions(data, row).pin?.(), Boolean(data.pinned));
   quick(data.flagged ? 'Clear flag' : 'Flag email', 'flag', () => messageActions(data, row).flag?.(), Boolean(data.flagged));
   const attachment = element('span', null, 'mail-attachment');
@@ -436,7 +441,59 @@ function item(title, detail) {
 function formatDate(value) {
   if (/^\d{4}-\d{2}-\d{2}$/.test(value)) return value;
   const date = new Date(value);
-  return Number.isNaN(+date) ? value : date.toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' });
+  if (Number.isNaN(+date)) return value;
+  if (date.toDateString() === new Date().toDateString()) return `Today, ${date.toLocaleTimeString([], { timeStyle: 'short' })}`;
+  return date.toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' });
+}
+const groupModes = ['none', 'sender-asc', 'sender-desc', 'timeline'];
+const groupLabels = ['None', 'Sender A–Z', 'Sender Z–A', 'Timeline'];
+let grouping = 'none';
+try {
+  const saved = localStorage.getItem('inkwell.grouping');
+  if (groupModes.includes(saved)) grouping = saved;
+} catch {}
+function showGrouping() {
+  const index = groupModes.indexOf(grouping);
+  const button = $('group-by');
+  button.title = `Group by: ${groupLabels[index]} · Next: ${groupLabels[(index + 1) % groupModes.length]}`;
+  button.setAttribute('aria-label', `Group by: ${groupLabels[index]}`);
+  button.setAttribute('aria-pressed', String(index !== 0));
+  button.replaceChildren(lineIcon('M3 4h5v5H3zM3 15h5v5H3zM12 6h9M12 17h9', 'action-icon'));
+  if (index) button.append(element('span', groupLabels[index]));
+}
+$('group-by').onclick = () => {
+  grouping = groupModes[(groupModes.indexOf(grouping) + 1) % groupModes.length];
+  try { localStorage.setItem('inkwell.grouping', grouping); } catch {}
+  showGrouping();
+  void load();
+};
+showGrouping();
+function timelineLabel(value, now) {
+  const date = new Date(/^\d{4}-\d{2}-\d{2}$/.test(value) ? `${value}T00:00:00` : value);
+  const today = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+  if (date >= today) return 'Today';
+  const week = new Date(today);
+  week.setDate(today.getDate() - today.getDay());
+  if (date >= week) return 'This week';
+  if (date >= new Date(now.getFullYear(), now.getMonth(), 1)) return 'This month';
+  if (date >= new Date(now.getFullYear(), now.getMonth() - 1, 1)) return 'Last month';
+  return 'Older';
+}
+function groupedRows(items, args, cursor) {
+  const rows = [];
+  for (const item of items) {
+    if (args.filters.grouping !== 'none') {
+      const timeline = args.filters.grouping === 'timeline';
+      const label = timeline ? timelineLabel(item.date, cursor.now) : item.sender.trim() || 'Unknown sender';
+      const key = label.normalize('NFKC').toLowerCase();
+      if (key !== cursor.last) {
+        rows.push(element('h2', label, 'mail-group-heading'));
+        cursor.last = key;
+      }
+    }
+    rows.push(listRow(item, args));
+  }
+  return rows;
 }
 let threaded = false;
 try { threaded = localStorage.getItem('inkwell.threaded') === 'true'; } catch {}
@@ -526,6 +583,7 @@ async function load() {
     const controls = $('mail-filters').elements;
     const filters = { unread: controls.unread.checked, starred: controls.starred.checked, from: controls.from.value || null, to: controls.to.value || null, oldest: controls.order.value === 'oldest' };
     filters.threaded = threaded;
+    filters.grouping = grouping;
     const [result, hits] = await Promise.all([
       isMail ? invoke('messages', { folder, search, offset, scope: view === 'search' ? 'all' : scope, filters }) : invoke('contacts'),
       view === 'search' && !offset ? invoke('workspace_results', { query: search }) : null,
@@ -541,7 +599,8 @@ async function load() {
       return;
     }
     const args = { folder, search, scope: view === 'search' ? 'all' : scope, filters };
-    const rows = result.rows.map(item => listRow(item, args));
+    const cursor = { now: new Date(), last: null };
+    const rows = groupedRows(result.rows, args, cursor);
     const groups = [];
     if (hits) {
       const addGroup = (label, items, activate) => {
@@ -565,7 +624,7 @@ async function load() {
       $('status').textContent = 'No messages are cached in this Outlook folder yet.';
     }
     if (isMail && result.more && result.rows.length) {
-      nextPage = { ticket, offset: result.rows.length, args: { folder, search, scope: view === 'search' ? 'all' : scope, filters } };
+      nextPage = { ticket, offset: result.rows.length, args, cursor };
       $('mail-tail').hidden = false;
       mailObserver.observe($('mail-tail'));
     }
@@ -825,6 +884,7 @@ function messageActions(data, row) {
   };
 }
 const readerIcons = {
+  junk: navPaths.junk,
   pin: 'M9 3h6l-1 5 4 4v2H6v-2l4-4zM12 14v7',
   flag: 'M5 21V4m0 1c5-4 9 4 14 0v10c-5 4-9-4-14 0',
   paperclip: 'M8 12l6-6a3 3 0 0 1 4 4l-8 8a4 4 0 0 1-6-6l8-8m-3 9 6-6',
@@ -1207,7 +1267,7 @@ async function appendMailPage() {
   try {
     const result = await invoke('messages', { ...page.args, offset: page.offset });
     if (page !== nextPage || page.ticket !== state.list) return;
-    $('rows').append(...result.rows.map(item => listRow(item, page.args)));
+    $('rows').append(...groupedRows(result.rows, page.args, page.cursor));
     page.offset += result.rows.length;
     $('mail-tail-status').textContent = '';
     if (result.more && result.rows.length) mailObserver.observe($('mail-tail'));

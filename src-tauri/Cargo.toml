@@ -1,6 +1,6 @@
 [package]
 name = "inkwell-tauri"
-version = "0.2.0-alpha.24"
+version = "0.2.0-alpha.25"
 edition = "2024"
 license = "GPL-3.0-only"
 build = "build.rs"

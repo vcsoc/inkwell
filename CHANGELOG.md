@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.2.0-alpha.25
+
+- Respect per-message image permission for newsletter table backgrounds and preserve bounded layout dimensions.
+- Show today’s local time, add a junk shortcut on message rows, and persist sender or timeline grouping independently of subject threading.
+
 ## 0.2.0-alpha.24
 
 - Keep the wordmark fixed when collapsing the sidebar; add instant folder tooltips, compact search and inset date clear buttons.

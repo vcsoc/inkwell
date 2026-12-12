@@ -15,6 +15,21 @@ window.InkwellMailPreview = (() => {
     return null;
   }
 
+  // Only copy bounded layout values. Never apply sender CSS, URLs or positioning.
+  function layout(source, target) {
+    for (const key of ['width', 'height']) {
+      const value = source.getAttribute(key) || source.style[key];
+      const match = /^(\d{1,4})(px|%)?$/.exec(value);
+      if (!match || !Number(match[1])) continue;
+      if (match[2] === '%' && key === 'width') target.style.width = `${Math.min(100, Number(match[1]))}%`;
+      else if (match[2] !== '%') target.style[key] = `${Math.min(1200, Number(match[1]))}px`;
+    }
+    const align = source.getAttribute('align') || source.style.textAlign;
+    if (['left', 'center', 'right'].includes(align)) target.style.textAlign = align;
+    const vertical = source.getAttribute('valign') || source.style.verticalAlign;
+    if (['top', 'middle', 'bottom'].includes(vertical)) target.style.verticalAlign = vertical;
+  }
+
   function preview(html) {
     if (!html?.trim() || html.length > 1_000_000) return null;
     // A template does not load its resources. Copy only safe elements and text;
@@ -40,10 +55,18 @@ window.InkwellMailPreview = (() => {
           caption.textContent = alt;
           target.append(caption);
           const url = httpsImage(node.getAttribute('src'));
-          if (url) images.push({ caption, url, alt });
+          if (url) images.push({ caption, url, alt, source: node });
         } else if (formattedTags.has(tag)) {
           const safe = document.createElement(tag);
+          if (['table', 'td', 'th'].includes(tag)) layout(node, safe);
           if (tag === 'td' || tag === 'th') {
+            const background = httpsImage(node.getAttribute('background'));
+            if (background) {
+              const caption = document.createElement('span');
+              safe.classList.add('mail-image-cell');
+              safe.append(caption);
+              images.push({ caption, url: background, alt: '', background: true });
+            }
             for (const name of ['colspan', 'rowspan']) {
               const value = node.getAttribute(name);
               if (/^[1-9][0-9]?$/.test(value)) safe.setAttribute(name, value);
@@ -219,6 +242,8 @@ window.InkwellMailPreview = (() => {
         if (showFormatted && allow && !item.image) {
           const image = document.createElement('img');
           image.alt = item.alt;
+          if (item.background) image.className = 'mail-cell-background';
+          else layout(item.source, image);
           image.referrerPolicy = 'no-referrer';
           image.src = item.url;
           item.caption.replaceWith(image);

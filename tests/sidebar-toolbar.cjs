@@ -247,6 +247,20 @@ const { app } = require('../src-tauri/tauri.conf.json');
     assert.equal(await button('Group by subject').getAttribute('aria-pressed'), 'true');
     await button('Individual messages').click();
     await page.waitForFunction(() => window.fixture.messages.at(-1).filters.threaded === false);
+    const group = page.locator('#group-by');
+    for (const value of ['sender-asc', 'sender-desc', 'timeline']) {
+      await group.click();
+      await page.waitForFunction(mode => window.fixture.messages.at(-1).filters.grouping === mode, value);
+    }
+    await page.reload();
+    await page.waitForFunction(() => window.fixture.messages.at(-1)?.filters.grouping === 'timeline');
+    assert.deepEqual(await page.evaluate(() => {
+      const now = new Date(2026, 11, 17, 13);
+      return ['2026-12-17','2026-12-14','2026-12-02','2026-11-28','2026-08-15'].map(d => timelineLabel(d, now));
+    }), ['Today', 'This week', 'This month', 'Last month', 'Older']);
+    assert.match(await page.evaluate(() => formatDate(new Date().toISOString())), /^Today, /);
+    await group.click();
+    await page.waitForFunction(() => window.fixture.messages.at(-1)?.filters.grouping === 'none');
     assert.deepEqual(errors, []);
     console.log('Sidebar and toolbar passed: nested IDs, disclosures, icon rail, sort/reset, Outlook sync and failures.');
   } finally {
