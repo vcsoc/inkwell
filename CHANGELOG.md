@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.1
+
+- Add an opt-in local Inkwell AI Assistant under Settings > Plugins. Verify or download Qwen3 4B, review selected newsletters, and monitor unsubscribe requests with private activity history and pause/stop controls.
+
 ## 0.2.0-alpha.26
 
 - Add link previews with open and copy controls for formatted messages, keeping sender scripts and unapproved images blocked.

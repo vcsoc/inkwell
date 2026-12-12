@@ -86,7 +86,14 @@ aside { background: var(--sidebar); color: var(--sidebar-foreground); border-rig
 #rules-dialog::backdrop { background: #0006; }
 #rule-form, #rule-form label:not(:last-of-type) { display: grid; gap: 6px; min-width: 0; }
 #rule-form :is(select, input) { max-width: 100%; }
-#rules-list { overflow-wrap: anywhere; }
+#rules-list, #assistant-jobs { overflow-wrap: anywhere; }
+#plugins-panel > p { max-width: 68ch; line-height: 1.5; }
+#assistant-monitor { min-height: 22px; padding: 1px 6px; border: 0; color: var(--primary); background: transparent; white-space: nowrap; font-size: inherit; }
+#assistant-jobs .record { margin-block: 14px; padding: 12px; border: 1px solid var(--border); border-inline-start: 3px solid var(--brand-hexagon); border-radius: var(--radius); }
+#assistant-jobs summary { cursor: pointer; margin-top: 8px; }
+#assistant-jobs pre { white-space: pre-wrap; font-size: .85rem; line-height: 1.6; }
+#assistant-jobs button { min-height: 29px; padding: 3px 8px; }
+@media (max-width: 680px) { #assistant-monitor { max-width: 45vw; overflow: hidden; text-overflow: ellipsis; } }
 #rules-list .record { padding-block: var(--gap); }
 #rules-list strong { color: var(--foreground); }
 nav { display: grid; gap: 4px; margin: 8px 0 16px; }

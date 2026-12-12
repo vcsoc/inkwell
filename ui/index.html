@@ -16,6 +16,7 @@
     <link rel="stylesheet" href="mail-menus.css">
     <script src="mail-menus.js" defer></script>
     <script src="rules.js" defer></script>
+    <script src="assistant.js" defer></script>
     <script src="app.js" defer></script>
   </head>
   <body>
@@ -83,6 +84,7 @@
       <span id="sync-indicator" aria-hidden="true"></span>
       <span id="sync-status" role="status">Ready</span>
       <div id="delete-meter" hidden><progress aria-label="Deletion progress"></progress><span></span></div>
+      <button type="button" id="assistant-monitor" hidden>Unsubscribe activity</button>
       <span id="operation-status" role="status"></span>
     </footer>
     <dialog id="rules-dialog" aria-labelledby="settings-title">
@@ -90,9 +92,21 @@
       <div class="settings-body">
       <div role="tablist" aria-label="Settings sections" aria-orientation="vertical">
         <button type="button" role="tab" id="appearance-tab" aria-controls="appearance-panel" aria-selected="true">Appearance</button>
+        <button type="button" role="tab" id="plugins-tab" aria-controls="plugins-panel" aria-selected="false">Plugins</button>
         <button type="button" role="tab" id="email-rules" aria-controls="rules-panel" aria-selected="false">Email rules</button>
       </div>
       <section id="appearance-panel" role="tabpanel" aria-labelledby="appearance-tab"></section>
+      <section id="plugins-panel" role="tabpanel" aria-labelledby="plugins-tab" hidden>
+        <h2>Inkwell AI Assistant</h2>
+        <p>Review selected messages and unsubscribe from mailing lists using a local model. Activation verifies or downloads Qwen3 4B (2.5 GB). Your mail is not sent to an AI service.</p>
+        <button id="assistant-enable" type="button">Enable assistant</button>
+        <p id="assistant-status" role="status"></p>
+        <p class="metadata">Only run this on trusted newsletters. Visiting unsubscribe links can confirm your address to a sender. The browser searches linked pages without cookies or scripts.</p>
+        <h3>Unsubscribe activity</h3>
+        <p id="assistant-summary"></p>
+        <div class="theme-actions"><button id="assistant-pause" type="button">Pause all</button><button id="assistant-stop" type="button">Stop all</button><button id="assistant-clear" type="button">Clear finished history</button></div>
+        <div id="assistant-jobs"></div>
+      </section>
       <section id="rules-panel" role="tabpanel" aria-labelledby="email-rules" hidden>
       <h2 id="rules-title">Email rules</h2>
       <p class="metadata">Only new Outlook Inbox mail received after saving is checked during sync. The first matching enabled rule wins. Changes go to Outlook.</p>

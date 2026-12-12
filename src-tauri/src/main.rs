@@ -142,8 +142,24 @@ async fn save_draft(
     .map_err(|_| "Could not save the draft.".to_owned())?
     .map_err(|error| error.to_string())
 }
+mod assistant;
+mod assistant_browser;
+mod assistant_model;
 mod local_translation;
 mod mail_rules;
+
+#[tauri::command]
+async fn assistant_control(
+    command: String,
+    ids: Option<Vec<i64>>,
+    job: Option<u64>,
+) -> Result<assistant::Snapshot, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        assistant::control(&command, ids.unwrap_or_default(), job)
+    })
+    .await
+    .map_err(|_| "Assistant worker stopped.".to_string())?
+}
 mod mail_sync;
 
 #[tauri::command]
@@ -713,6 +729,7 @@ fn main() {
             recent_sent_addresses,
             start_inbox_job,
             manage_mail_rules,
+            assistant_control,
             inbox_job_status,
             events,
             save_local_event,

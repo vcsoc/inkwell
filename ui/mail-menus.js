@@ -418,7 +418,7 @@
           [action(again?.label ? `Move to "${again.label}" Again` : 'Move to Last Folder Again', again?.run || a.moveAgain, 'No previous move destination is available for this message.'),
             destinationMenu('Move To', a.move), destinationMenu('Copy To', a.copy), submenu('Tag', a.tag, providerUnsupported),
             submenu('Mark', mark), submenu('Organize', a.organize, 'No organization actions are available.')],
-          [action('Save As...', a.saveAs), action('Print...', a.print)],
+          [action('Unsubscribe', a.unsubscribe), action('Save As...', a.saveAs), action('Print...', a.print)],
         ];
       });
     }

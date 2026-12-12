@@ -37,6 +37,14 @@ const { app } = require('../src-tauri/tauri.conf.json');
             { key: 'remote:8', label: 'Inbox', account: 'work@example.test', role: 'inbox', unread: 5486 },
             { key: 'remote:92', label: 'Projects/Receipts', account: 'other@example.test' },
           ];
+          case 'assistant_control': {
+            const assistant = f.assistant ||= { enabled: false, setup: false, jobs: [] };
+            if (args.command === 'enable') assistant.enabled = true;
+            if (args.command === 'start') assistant.jobs = args.ids.map(id => ({ id, title: `Newsletter ${id}`, state: 'running', log: ['Review started.'] }));
+            if (args.command === 'stop') assistant.jobs.find(j => j.id === args.job).state = 'stopped';
+            if (args.command === 'stop_all') assistant.jobs.forEach(j => { j.state = 'stopped'; });
+            return structuredClone(assistant);
+          }
           case 'manage_mail_rules':
             if (args.command === 'save') f.rules = [{ ...args.rule, id: 1, revision: 1 }];
             if (args.command === 'delete') f.rules = [];
@@ -228,6 +236,20 @@ const { app } = require('../src-tauri/tauri.conf.json');
     await page.waitForFunction(() => window.fixture.messages.at(-1).search === 'from:sender@example.test' && window.fixture.messages.at(-1).scope === 'all');
     await button('Settings').click();
     await page.getByRole('tabpanel', { name: 'Appearance' }).getByLabel('Theme preset').waitFor();
+    await page.getByRole('tab', { name: 'Plugins' }).click();
+    await button('Enable assistant').click();
+    await button('Disable assistant').waitFor();
+    await button('Close').click();
+    await rows.nth(0).click({ modifiers: ['Control'] });
+    await rows.nth(2).click({ modifiers: ['Control'] });
+    await rows.nth(0).click({ button: 'right' });
+    page.once('dialog', dialog => dialog.accept());
+    await page.getByRole('menuitem', { name: 'Unsubscribe', exact: true }).click();
+    await page.getByText('Newsletter 3').waitFor();
+    await button('Stop').first().click();
+    await page.waitForFunction(() => window.fixture.assistant.jobs.filter(j => j.state === 'stopped').length === 1);
+    await button('Stop all').click();
+    await page.waitForFunction(() => window.fixture.assistant.jobs.every(j => j.state === 'stopped'));
     await page.getByRole('tab', { name: 'Email rules' }).click();
     await button('New rule').click();
     await page.getByLabel('Rule name').fill('Receipts');
@@ -241,7 +263,7 @@ const { app } = require('../src-tauri/tauri.conf.json');
     await button('Save rule').click();
     await page.getByText('Edited rule', { exact: true }).waitFor();
     page.once('dialog', dialog => dialog.accept());
-    await button('Delete').click();
+    await page.getByRole('tabpanel', { name: 'Email rules' }).getByRole('button', { name: 'Delete' }).click();
     await page.getByText('No email rules yet.').waitFor();
     await button('Close').click();
     await workInbox.click({ button: 'right' });

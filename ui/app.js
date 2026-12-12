@@ -318,6 +318,7 @@ function bulkCommands() {
   if (trash && local) add('Restore', 'restore');
   else if (trash) add('Delete permanently', 'permanently_delete', { confirmed: true });
   else add('Delete', outlook ? 'trash' : 'move', outlook ? {} : { folder: 'trash' }, outsideTrash ? '' : 'Select Trash messages separately.');
+  commands.push({ label: 'Unsubscribe', run: () => window.InkwellAssistant.start(items.map(item => item.id)) });
   return commands;
 }
 function paintSelection() {
@@ -881,6 +882,7 @@ function messageActions(data, row) {
     replyAll: 'Full recipient headers are not available in this preview.',
     forward: () => composeFromMessage(data.id, 'forward'),
     editAsNew: () => composeFromMessage(data.id, 'new'),
+    unsubscribe: () => window.InkwellAssistant.start([data.id]),
     findSender: senderIdentity(data.sender).email ? () => {
       const filters = $('mail-filters').elements;
       filters.unread.checked = filters.starred.checked = false;
