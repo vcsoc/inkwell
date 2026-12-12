@@ -355,6 +355,40 @@ function selectMail(event, row) {
   }
   paintSelection();
 }
+const deletions = new Map();
+let deleteTimer;
+async function runMailChange(operation, outlook) {
+  const command = outlook ? 'apply_outlook_mail' : 'apply_local_mail';
+  if (!['trash', 'permanently_delete'].includes(operation.action) && operation.folder !== 'trash') return invoke(command, { action: operation });
+  const meter = $('delete-meter'), bar = meter.querySelector('progress'), label = meter.querySelector('span');
+  const job = { total: operation.ids.length, processed: 0, confirmed: 0 };
+  function paint() {
+    const jobs = [...deletions.keys()];
+    const sum = key => jobs.reduce((n, item) => n + item[key], 0);
+    bar.max = sum('total'); bar.value = sum('processed');
+    label.textContent = `Deleting: ${bar.value}/${bar.max} processed · ${sum('confirmed')} confirmed`;
+    meter.hidden = false;
+  }
+  clearTimeout(deleteTimer);
+  deletions.set(job, true);
+  paint();
+  const progress = new window.__TAURI__.core.Channel();
+  progress.onmessage = ([processed, confirmed]) => {
+    if (!deletions.has(job)) return;
+    Object.assign(job, { processed, confirmed }); paint();
+  };
+  try {
+    const result = await invoke(command, { action: operation, progress });
+    job.processed = job.total;
+    job.confirmed = outlook ? result.items.filter(item => item.status === 'synchronized').length : result.changed;
+    paint();
+    return result;
+  } finally {
+    deletions.delete(job);
+    if (deletions.size) paint();
+    else deleteTimer = setTimeout(() => { meter.hidden = true; }, 2200);
+  }
+}
 async function applyBulk(operation, outlook) {
   if (bulkBusy) return;
   const { ids } = operation;
@@ -368,7 +402,7 @@ async function applyBulk(operation, outlook) {
   paintSelection();
   reportOperation(`Updating ${ids.length} messages...`);
   try {
-    const result = await invoke(outlook ? 'apply_outlook_mail' : 'apply_local_mail', { action: operation });
+    const result = await runMailChange(operation, outlook);
     const reports = new Map((result.items || []).map(item => [item.id, item]));
     const failed = outlook ? ids.filter(id => reports.get(id)?.status !== 'synchronized') : [];
     const count = ids.length - failed.length;
@@ -756,7 +790,7 @@ function openMailTab(key, label, activate) {
   return activate();
 }
 async function localMail(operation) {
-  const result = await invoke('apply_local_mail', { action: operation });
+  const result = await runMailChange(operation, false);
   clearReader();
   await refresh();
   return result;
@@ -820,7 +854,7 @@ function messageActions(data, row) {
     const readerTicket = state.reader, navigationTicket = state.navigation, listTicket = state.list;
     reportOperation('Synchronizing change with Outlook...');
     try {
-      const report = await invoke('apply_outlook_mail', { action: { action, ids: [data.id], ...fields } });
+      const report = await runMailChange({ action, ids: [data.id], ...fields }, true);
       const result = report.items?.[0];
       if (result?.status !== 'synchronized') throw new Error(result?.message || 'Outlook did not confirm this change. Refresh before retrying.');
       if (state.reader === readerTicket && state.navigation === navigationTicket && state.list === listTicket) {
@@ -1067,7 +1101,8 @@ for (const button of $('sections').querySelectorAll('button')) {
   button.onclick = () => select(button.dataset.view);
 }
 $('refresh').onclick = () => { if (state.view !== 'theme') void refresh(); };
-$('email-rules').onclick = () => window.InkwellRules.open(state.folders);
+$('open-settings').append(lineIcon('M10 2h4l1 3 3 1 3-1 2 4-3 2v3l2 2-2 4-3-1-3 1-1 2H9l-1-3-3-1-2 1-2-4 3-2v-3L2 8l2-4 3 1 2-1zM16 12a4 4 0 1 1-8 0 4 4 0 0 1 8 0', 'action-icon'));
+$('open-settings').onclick = () => window.InkwellRules.open(state.folders);
 const syncButton = $('sync-inbox');
 const wordmark = $('wordmark-sync');
 const syncStatus = $('sync-status');
@@ -1097,6 +1132,7 @@ syncButton.setAttribute('aria-label', syncButton.title);
 wordmark.setAttribute('aria-label', 'Inkwell: Sync Outlook folders');
 wordmark.title = 'Double-click to sync Outlook folders (Enter or Space with keyboard)';
 const sidebarToggle = $('toggle-sidebar');
+sidebarToggle.append(lineIcon('M3 4h18v16H3zM9 4v16M13 9l3 3-3 3', 'action-icon'));
 const folderTip = $('folder-tip');
 const sidebar = $('workspace-sidebar');
 function dismissTip() { folderTip.hidden = true; }

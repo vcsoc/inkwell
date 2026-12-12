@@ -84,10 +84,34 @@ window.InkwellRules = (() => {
   byId('cancel-rule').onclick = showList;
   byId('close-rules').onclick = () => { if (!busy) dialog.close(); };
   dialog.oncancel = event => { if (busy) event.preventDefault(); };
+  const tabs = [...dialog.querySelectorAll('[role=tab]')];
+  function activate(tab) {
+    for (const item of tabs) {
+      const active = item === tab;
+      item.tabIndex = active ? 0 : -1;
+      item.setAttribute('aria-selected', String(active));
+      byId(item.getAttribute('aria-controls')).hidden = !active;
+    }
+    tab.focus();
+  }
+  tabs.forEach((tab, index) => {
+    tab.onclick = () => activate(tab);
+    tab.onkeydown = event => {
+      if (!['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) return;
+      event.preventDefault();
+      activate(tabs[event.key === 'Home' ? 0 : event.key === 'End' ? tabs.length - 1 : (index + (event.key === 'ArrowDown' ? 1 : -1) + tabs.length) % tabs.length]);
+    };
+  });
+  dialog.onclose = () => {
+    window.InkwellTheme.revert();
+    byId('appearance-panel').replaceChildren();
+  };
   function open(all) {
     folders = all.filter(folder => folder.account && folder.key.startsWith('remote:'));
     fields.account.replaceChildren(...[...new Set(folders.map(folder => folder.account))].map(account => new Option(account, account)));
-    showList(); list.replaceChildren(); dialog.showModal(); void manage('list');
+    showList(); list.replaceChildren();
+    window.InkwellTheme.mount(byId('appearance-panel'));
+    dialog.showModal(); activate(tabs[0]); void manage('list');
   }
   return { open };
 })();

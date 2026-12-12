@@ -313,16 +313,40 @@ pub fn apply_outlook_mail(
     path: &Path,
     action: &OutlookMailAction,
 ) -> Result<OutlookMailReport, String> {
-    apply(path, action, |account| {
-        let (client, token) = crate::mail_sync::outlook_access(path, account, "Mail.ReadWrite")?;
-        Ok(Graph { client, token })
-    })
+    apply_with_progress(path, action, |_, _| {})
 }
 
+pub fn apply_with_progress(
+    path: &Path,
+    action: &OutlookMailAction,
+    progress: impl FnMut(usize, usize),
+) -> Result<OutlookMailReport, String> {
+    run_with_progress(
+        path,
+        action,
+        |account| {
+            let (client, token) =
+                crate::mail_sync::outlook_access(path, account, "Mail.ReadWrite")?;
+            Ok(Graph { client, token })
+        },
+        progress,
+    )
+}
+
+#[cfg(test)]
 fn apply<G: Transport>(
     path: &Path,
     action: &OutlookMailAction,
+    authorize: impl FnMut(i64) -> Result<G, String>,
+) -> Result<OutlookMailReport, String> {
+    run_with_progress(path, action, authorize, |_, _| {})
+}
+
+fn run_with_progress<G: Transport>(
+    path: &Path,
+    action: &OutlookMailAction,
     mut authorize: impl FnMut(i64) -> Result<G, String>,
+    mut progress: impl FnMut(usize, usize),
 ) -> Result<OutlookMailReport, String> {
     let (ids, operation) = action.checked()?;
     let mut db = open(path, true)?;
@@ -362,6 +386,7 @@ fn apply<G: Transport>(
             status,
             message,
         });
+        progress(report.items.len(), report.synchronized);
     }
     Ok(report)
 }

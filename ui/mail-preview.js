@@ -30,6 +30,71 @@ window.InkwellMailPreview = (() => {
     if (['top', 'middle', 'bottom'].includes(vertical)) target.style.verticalAlign = vertical;
   }
 
+  function webLink(raw) {
+    if (!raw || raw.length > 8192) return null;
+    try {
+      const url = new URL(raw);
+      if (!['https:', 'http:'].includes(url.protocol) || url.username || url.password) return null;
+      const link = document.createElement('a');
+      link.href = url.href;
+      link.rel = 'noopener noreferrer';
+      link.onclick = event => {
+        event.preventDefault();
+        void window.__TAURI__.core.invoke('open_external_link', { url: url.href }).catch(error => window.alert(String(error)));
+      };
+      link.onauxclick = event => event.preventDefault();
+      return link;
+    } catch { return null; }
+  }
+
+  function linkInspector(view, isCurrent, paintIcon) {
+    const popup = document.createElement('div');
+    popup.className = 'link-inspector';
+    popup.setAttribute('role', 'group');
+    popup.setAttribute('aria-label', 'Link destination');
+    let timer, current;
+    const close = () => { clearTimeout(timer); current = null; popup.remove(); };
+    const defer = () => { timer = setTimeout(close, 300); };
+    const retain = () => clearTimeout(timer);
+    function show(event) {
+      const link = event.target.closest('a[href]');
+      if (!link || !isCurrent()) return;
+      retain();
+      if (current === link) return;
+      const target = webLink(link.href);
+      if (!target) return;
+      current = link;
+      target.textContent = target.href;
+      target.dir = 'ltr';
+      const copy = button('', async () => {
+        try {
+          await window.__TAURI__.core.invoke('draft_clipboard', { text: target.href });
+          copy.textContent = 'Copied';
+        } catch { copy.textContent = 'Retry'; }
+      });
+      paintIcon(copy, 'Copy link', 'copy');
+      popup.replaceChildren(target, copy);
+      view.after(popup);
+      const box = link.getBoundingClientRect();
+      const x = event.type === 'focusin' ? box.left : event.clientX;
+      const y = event.type === 'focusin' ? box.bottom : event.clientY;
+      popup.style.left = `${Math.max(6, Math.min(x - 24, innerWidth - popup.offsetWidth - 6))}px`;
+      popup.style.top = `${Math.max(6, y + popup.offsetHeight + 14 < innerHeight ? y + 8 : y - popup.offsetHeight - 8)}px`;
+    }
+    view.addEventListener('pointerover', show);
+    view.addEventListener('focusin', show);
+    view.addEventListener('pointerout', defer);
+    view.addEventListener('focusout', defer);
+    popup.onpointerenter = popup.onfocusin = retain;
+    popup.onpointerleave = popup.onfocusout = defer;
+    popup.addEventListener('focusin', retain);
+    popup.addEventListener('focusout', defer);
+    for (const surface of [popup, view]) surface.addEventListener('keydown', event => {
+      if (event.key === 'Escape') { current?.focus(); close(); }
+    });
+    return close;
+  }
+
   function preview(html) {
     if (!html?.trim() || html.length > 1_000_000) return null;
     // A template does not load its resources. Copy only safe elements and text;
@@ -49,7 +114,11 @@ window.InkwellMailPreview = (() => {
         target.append(document.createTextNode(node.data));
       } else if (node.namespaceURI === htmlNamespace && !discard.has(node.localName)) {
         const tag = node.localName;
-        if (tag === 'img') {
+        if (tag === 'a') {
+          const link = webLink(node.getAttribute('href'));
+          if (link) target.append(link);
+          if (node.firstChild) stack.push([node.firstChild, link || target]);
+        } else if (tag === 'img') {
           const caption = document.createElement('span');
           const alt = node.getAttribute('alt') || '';
           caption.textContent = alt;
@@ -143,6 +212,7 @@ window.InkwellMailPreview = (() => {
     view.className = 'message-body message-formatted';
     if (formatted) view.append(formatted.fragment);
     body.after(view);
+    const hideLink = linkInspector(view, isCurrent, paintIcon);
     const noticeBox = document.createElement('div');
     noticeBox.className = 'reader-content-status';
     noticeBox.hidden = true;
@@ -232,6 +302,7 @@ window.InkwellMailPreview = (() => {
       format.disabled = busy;
       paintIcon(remote, allow ? 'Block remote content' : 'Load remote content', allow ? 'block' : 'images');
       remote.disabled = busy;
+      hideLink();
       body.hidden = showFormatted;
       view.hidden = !showFormatted;
       notify(notice ?? (!formatted?.images.length ? '' : allow

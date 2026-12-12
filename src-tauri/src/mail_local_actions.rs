@@ -136,6 +136,13 @@ impl Workspace {
     }
 
     pub fn apply_local_mail(&mut self, action: &LocalMailAction) -> Result<LocalMailResult> {
+        self.apply_local_mail_progress(action, |_| {})
+    }
+    pub fn apply_local_mail_progress(
+        &mut self,
+        action: &LocalMailAction,
+        mut progress: impl FnMut(usize),
+    ) -> Result<LocalMailResult> {
         let tx = self
             .0
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -149,6 +156,7 @@ impl Workspace {
                 ));
             }
             result.changed += changed;
+            progress(result.changed);
             if matches!(action, LocalMailAction::CreateFolder { .. }) {
                 result.folder_id = Some(tx.last_insert_rowid());
             }

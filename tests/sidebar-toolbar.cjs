@@ -25,7 +25,7 @@ const { app } = require('../src-tauri/tauri.conf.json');
     page.on('pageerror', (error) => errors.push(error.message));
     await page.addInitScript(() => {
       window.fixture = { messages: [], starts: 0, job: null };
-      window.__TAURI__ = { core: { invoke: async (command, args) => {
+      window.__TAURI__ = { core: { Channel: class {}, invoke: async (command, args) => {
         const f = window.fixture;
         switch (command) {
           case 'folders': return [
@@ -54,6 +54,10 @@ const { app } = require('../src-tauri/tauri.conf.json');
           case 'message': return { subject: `Message ${args.id}`, sender: 'Fixture', recipient: 'test', body: 'Sample' };
           case 'apply_outlook_mail':
             f.bulk = args.action;
+            if (args.progress) {
+              args.progress.onmessage([1, 1]);
+              await new Promise(resolve => { f.finishDelete = resolve; });
+            }
             return { items: f.bulk.ids.map(id => ({ id, status: 'synchronized' })) };
           case 'inbox_job_status': return f.job;
           case 'start_inbox_job':
@@ -214,12 +218,17 @@ const { app } = require('../src-tauri/tauri.conf.json');
     await rows.nth(1).click({ modifiers: ['Shift'] });
     page.once('dialog', dialog => dialog.accept());
     await bulk.getByRole('button', { name: 'Delete' }).click();
+    await page.getByText('Deleting: 1/4 processed · 1 confirmed').waitFor();
+    assert.equal(await page.locator('#delete-meter progress').evaluate(el => el.value / el.max), .25);
+    await page.evaluate(() => window.fixture.finishDelete());
     await bulk.waitFor({ state: 'hidden' });
     assert.deepEqual(await page.evaluate(() => window.fixture.bulk), { action: 'trash', ids: [2, 3, 4, 5] });
     await rows.nth(0).click({ button: 'right' });
     await page.getByRole('menuitem', { name: 'Find all from sender' }).click();
     await page.waitForFunction(() => window.fixture.messages.at(-1).search === 'from:sender@example.test' && window.fixture.messages.at(-1).scope === 'all');
-    await button('Email rules').click();
+    await button('Settings').click();
+    await page.getByRole('tabpanel', { name: 'Appearance' }).getByLabel('Theme preset').waitFor();
+    await page.getByRole('tab', { name: 'Email rules' }).click();
     await button('New rule').click();
     await page.getByLabel('Rule name').fill('Receipts');
     await page.getByLabel('Contains', { exact: true }).fill('Invoice');

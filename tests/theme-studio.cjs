@@ -30,6 +30,7 @@ const path = require('node:path');
         if (name === 'start_inbox_job') { window.fixtureSync = true; return { running: true, manual: true, pages: 0, inserted: 0, errors: [] }; }
         if (name === 'inbox_job_status') return window.fixtureSync ? { running: !window.fixtureSyncDone, manual: true, pages: 20, inserted: 111, errors: [] } : null;
         if (name === 'recent_sent_addresses') return [['Sent Person <sent@example.test>', '', '']];
+        if (name === 'open_external_link') { window.openedLink = args.url; return; }
         if (name === 'draft_clipboard') { if (args?.text) window.copied = args.text; return 'Clipboard fixture'; }
         if (name === 'translate_draft') return 'Texte de test';
         if (name === 'delete_plain_draft') { window.deletedDraft = args.expected; return; }
@@ -41,7 +42,7 @@ const path = require('node:path');
           html_body: args.id !== 1 ? null : `<table><tr><td width="120" height="100" background="https://images.example.test/cell.gif">Item</td></tr></table><p><strong>Formatted fixture</strong><img src="https://images.example.test/${args.id}.gif" alt="Fixture image"
             srcset="https://images.example.test/blocked-srcset.gif 2x" style="background:url(https://images.example.test/blocked-style.gif)"></p>
             <img src="http://images.example.test/blocked-http.gif"><iframe src="https://images.example.test/blocked-frame"></iframe>
-            <form><input autofocus></form><a href="https://images.example.test/blocked-link">Link label</a>`,
+            <form><input autofocus></form><a href="https://images.example.test/review?x=1">Link label</a><a href="javascript:alert(1)">Unsafe</a>`,
           allow_remote_images: localStorage.getItem('fixture-images-' + args.id) === 'true',
         };
         if (name === 'set_remote_images') {
@@ -274,7 +275,14 @@ const path = require('node:path');
     await openMail('Fixture message');
     await loadImages.waitFor();
     assert.equal(await page.locator('.message-formatted strong').textContent(), 'Formatted fixture');
-    assert.equal(await page.locator('.message-formatted :is(a, iframe, form, [style*="url"], [background], [srcset])').count(), 0);
+    assert.equal(await page.locator('.message-formatted :is(iframe, form, [style*="url"], [background], [srcset])').count(), 0);
+    assert.equal(await page.locator('.message-formatted a').count(), 1);
+    await page.getByText('Link label', { exact: true }).hover();
+    await button('Copy link').click();
+    assert.equal(await page.evaluate(() => window.copied), 'https://images.example.test/review?x=1');
+    assert.equal(await page.evaluate(() => window.openedLink), undefined);
+    await page.locator('.link-inspector a').click();
+    assert.equal(await page.evaluate(() => window.openedLink), 'https://images.example.test/review?x=1');
     assert.equal(await page.locator('.mail-image-cell').evaluate(cell => cell.style.width), '120px');
     assert.equal(await messageImage.count(), 0);
     await button('Show plain text').click();

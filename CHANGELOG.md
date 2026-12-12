@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.2.0-alpha.26
+
+- Add link previews with open and copy controls for formatted messages, keeping sender scripts and unapproved images blocked.
+- Report deletion progress per message. Move the sidebar toggle to the panel edge and place appearance and email rules in Settings.
+- Match the top bar to the wordmark background and group the reader controls on the left.
+
 ## 0.2.0-alpha.25
 
 - Respect per-message image permission for newsletter table backgrounds and preserve bounded layout dimensions.

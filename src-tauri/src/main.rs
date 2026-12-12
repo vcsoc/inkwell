@@ -539,10 +539,17 @@ async fn cached_folder_placements(id: i64) -> Result<Vec<(String, String, i64)>,
 #[tauri::command]
 async fn apply_outlook_mail(
     action: outlook_mail_write::OutlookMailAction,
+    webview: tauri::Webview,
+    progress: Option<tauri::ipc::JavaScriptChannelId>,
 ) -> Result<outlook_mail_write::OutlookMailReport, String> {
+    let progress = progress.map(|id| id.channel_on::<_, (usize, usize)>(webview));
     tauri::async_runtime::spawn_blocking(move || {
         let path = workspace_database().ok_or_else(|| StoreError::Missing.to_string())?;
-        outlook_mail_write::apply_outlook_mail(&path, &action)
+        outlook_mail_write::apply_with_progress(&path, &action, |processed, confirmed| {
+            if let Some(channel) = &progress {
+                let _ = channel.send((processed, confirmed));
+            }
+        })
     })
     .await
     .map_err(|_| "Could not start the Outlook mail operation.".to_owned())?
@@ -551,10 +558,17 @@ async fn apply_outlook_mail(
 #[tauri::command]
 async fn apply_local_mail(
     action: inkwell_tauri::mail_local_actions::LocalMailAction,
+    webview: tauri::Webview,
+    progress: Option<tauri::ipc::JavaScriptChannelId>,
 ) -> Result<inkwell_tauri::mail_local_actions::LocalMailResult, String> {
+    let progress = progress.map(|id| id.channel_on::<_, (usize, usize)>(webview));
     tauri::async_runtime::spawn_blocking(move || {
         let path = workspace_database().ok_or(StoreError::Missing)?;
-        Workspace::open_for_local_mail(&path)?.apply_local_mail(&action)
+        Workspace::open_for_local_mail(&path)?.apply_local_mail_progress(&action, |processed| {
+            if let Some(channel) = &progress {
+                let _ = channel.send((processed, 0));
+            }
+        })
     })
     .await
     .map_err(|_| "Could not start the local mail operation.".to_owned())?
