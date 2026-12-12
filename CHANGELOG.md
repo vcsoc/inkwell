@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.0-alpha.22
+
+- Ctrl-click to toggle messages or Shift-click to select a range. Archive, delete, flag, mark read/unread, or mark Outlook messages as junk using the selection bar or right-click menu.
+
 ## 0.2.0-alpha.21
 
 - Enlarge toolbar icons, slightly increase top-bar text, and add a separate clear button for each date filter.

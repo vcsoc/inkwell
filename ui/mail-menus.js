@@ -298,6 +298,7 @@
     function bindMessage(anchor, message, actions) {
       bind(anchor, 'Message actions', () => {
         const a = resolve(actions);
+        if (a.bulk) return [a.bulk];
         const again = a.moveAgain && typeof a.moveAgain === 'object' ? a.moveAgain : null;
         const quick = (label, handler, fallback, icon) => action(label, handler, fallback, { icon });
         const mark = [action('As Read', a.markRead, providerUnsupported), action('As Unread', a.markUnread, providerUnsupported),

@@ -41,9 +41,13 @@ const { app } = require('../src-tauri/tauri.conf.json');
             f.messages.push(args);
             if (!f.paginate) return { rows: [], more: false };
             const count = args.offset ? 3 : 50;
-            return { rows: Array.from({ length: count }, (_, i) => ({ id: 1 + args.offset + i, sender: 'Fixture', subject: `Message ${1 + args.offset + i}`, date: '2026-01-01' })), more: !args.offset };
+            return { rows: Array.from({ length: count }, (_, i) => ({ id: 1 + args.offset + i, outlook_account: 'work@example.test', sender: 'Fixture', subject: `Message ${1 + args.offset + i}`, date: '2026-01-01' })), more: !args.offset };
           }
           case 'cached_folder_placements': return args.id === 371 ? [['local-92', 'Notes', 9]] : [];
+          case 'message': return { subject: `Message ${args.id}`, sender: 'Fixture', recipient: 'test', body: 'Sample' };
+          case 'apply_outlook_mail':
+            f.bulk = args.action;
+            return { items: f.bulk.ids.map(id => ({ id, status: 'synchronized' })) };
           case 'inbox_job_status': return f.job;
           case 'start_inbox_job':
             f.starts++;
@@ -178,6 +182,28 @@ const { app } = require('../src-tauri/tauri.conf.json');
     await page.locator('.mail-row').last().dispatchEvent('contextmenu', { clientX: 450, clientY: 530, button: 2 });
     await page.getByRole('menu', { name: 'Message actions' }).waitFor();
     await page.keyboard.press('Escape');
+    const rows = page.locator('.mail-row');
+    const bulk = page.getByRole('group', { name: 'Selected messages' });
+    await rows.nth(48).click();
+    await rows.nth(51).click({ modifiers: ['Shift'] });
+    await bulk.getByText('4 selected').waitFor();
+    await rows.nth(50).click({ modifiers: ['Control'] });
+    await bulk.getByText('3 selected').waitFor();
+    await bulk.getByRole('button', { name: 'Archive' }).click();
+    await bulk.waitFor({ state: 'hidden' });
+    assert.deepEqual(await page.evaluate(() => window.fixture.bulk), { action: 'archive', ids: [49, 50, 52] });
+    await rows.nth(0).click({ modifiers: ['Control'] });
+    await rows.nth(3).click({ modifiers: ['Control'] });
+    await rows.nth(3).click({ button: 'right' });
+    await page.getByRole('menuitem', { name: 'Mark as junk' }).click();
+    await bulk.waitFor({ state: 'hidden' });
+    assert.deepEqual(await page.evaluate(() => window.fixture.bulk), { action: 'junk', ids: [1, 4] });
+    await rows.nth(4).click({ modifiers: ['Control'] });
+    await rows.nth(1).click({ modifiers: ['Shift'] });
+    page.once('dialog', dialog => dialog.accept());
+    await bulk.getByRole('button', { name: 'Delete' }).click();
+    await bulk.waitFor({ state: 'hidden' });
+    assert.deepEqual(await page.evaluate(() => window.fixture.bulk), { action: 'trash', ids: [2, 3, 4, 5] });
     assert.deepEqual(errors, []);
     console.log('Sidebar and toolbar passed: nested IDs, disclosures, icon rail, sort/reset, Outlook sync and failures.');
   } finally {

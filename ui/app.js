@@ -285,9 +285,109 @@ function markPreviousRead(id) {
       reportOperation('Previous message marked as read.');
       await refreshFolderBadges();
     } catch (error) { reportOperation(error?.message || String(error)); }
-    finally { pendingOutlook.delete(key); }
+    finally { pendingOutlook.delete(key); if (selectedMail.size) paintSelection(); }
   });
 }
+const selectedMail = new Set();
+let selectionAnchor = null;
+let bulkBusy = false;
+function resetSelection() {
+  selectionAnchor = null;
+  selectedMail.clear();
+  paintSelection();
+}
+function bulkCommands() {
+  const items = [...selectedMail].map(row => messageRows.get(row));
+  const outlook = items.every(item => item.outlook_account);
+  const local = items.every(item => item.local && !item.outlook_account);
+  const trash = items.every(item => item.in_trash);
+  const outsideTrash = items.every(item => !item.in_trash);
+  const blocked = !outlook && !local ? 'Select Outlook or local messages separately.'
+    : items.length > 500 ? 'Select at most 500 messages.'
+    : bulkBusy || items.some(item => pendingOutlook.has(String(item.id))) ? 'Waiting for pending changes.' : '';
+  const commands = [];
+  function add(label, action, fields = {}, reason = '') {
+    const ids = items.map(item => item.id);
+    commands.push({ label, run: blocked || reason || (() => applyBulk({ action, ids, ...fields }, outlook)) });
+  }
+  add('Archive', outlook ? 'archive' : 'move', outlook ? {} : { folder: 'archive' }, local && !outsideTrash ? 'Restore local mail before archiving.' : '');
+  add('Mark as junk', 'junk', {}, outlook ? '' : 'Junk requires an Outlook mailbox.');
+  add('Mark as read', 'set_read', { read: true });
+  add('Mark as unread', 'set_read', { read: false });
+  add(items.every(item => item.flagged) ? 'Clear flags' : 'Flag', 'set_flagged', { flagged: !items.every(item => item.flagged) });
+  if (trash && local) add('Restore', 'restore');
+  else if (trash) add('Delete permanently', 'permanently_delete', { confirmed: true });
+  else add('Delete', outlook ? 'trash' : 'move', outlook ? {} : { folder: 'trash' }, outsideTrash ? '' : 'Select Trash messages separately.');
+  return commands;
+}
+function paintSelection() {
+  const bar = $('bulk-actions');
+  for (const row of $('rows').querySelectorAll('.mail-row')) row.setAttribute('aria-pressed', String(selectedMail.has(row)));
+  bar.hidden = !selectedMail.size;
+  bar.replaceChildren();
+  if (bar.hidden) return;
+  bar.append(element('strong', `${selectedMail.size} selected`));
+  const sources = new Set([...selectedMail].map(row => messageRows.get(row).outlook_account ? 'Outlook' : messageRows.get(row).local ? 'local' : 'unsupported'));
+  if (sources.size > 1 || sources.has('unsupported')) bar.append(element('span', 'Select only Outlook mail or only local mail.'));
+  else if (selectedMail.size > 500) bar.append(element('span', 'Select up to 500 messages.'));
+  for (const { label, run } of bulkCommands()) {
+    const control = action(label, typeof run === 'function' ? run : null);
+    control.disabled = typeof run !== 'function';
+    control.title = control.disabled ? run : `${label} (${selectedMail.size})`;
+    bar.append(control);
+  }
+  bar.append(action('Clear selection', resetSelection));
+}
+function selectMail(event, row) {
+  const toggle = event.ctrlKey || event.metaKey;
+  if (!toggle && !event.shiftKey) return openMessage(messageRows.get(row).id, row);
+  if (event.shiftKey) {
+    const rows = [...$('rows').querySelectorAll('.mail-row')];
+    const start = rows.includes(selectionAnchor) ? selectionAnchor : row;
+    const a = rows.indexOf(start), b = rows.indexOf(row);
+    if (!toggle) selectedMail.clear();
+    for (const item of rows.slice(Math.min(a, b), Math.max(a, b) + 1)) selectedMail.add(item);
+    selectionAnchor = start;
+  } else {
+    if (!selectedMail.size && selectionAnchor?.isConnected) selectedMail.add(selectionAnchor);
+    if (selectedMail.has(row)) selectedMail.delete(row); else selectedMail.add(row);
+    selectionAnchor = selectedMail.size ? row : null;
+  }
+  paintSelection();
+}
+async function applyBulk(operation, outlook) {
+  if (bulkBusy) return;
+  const { ids } = operation;
+  const current = new Set([...selectedMail].map(row => messageRows.get(row).id));
+  if (ids.length !== current.size || ids.some(id => !current.has(id) || pendingOutlook.has(String(id)))) return;
+  if (operation.action === 'permanently_delete' && !window.confirm(`Permanently delete ${ids.length} messages from Outlook? This cannot be undone.`)) return;
+  if ((operation.action === 'trash' || operation.folder === 'trash') && !window.confirm(`Move ${ids.length} messages to Trash?`)) return;
+  const ticket = state.list;
+  bulkBusy = true;
+  ids.forEach(id => pendingOutlook.add(String(id)));
+  paintSelection();
+  reportOperation(`Updating ${ids.length} messages...`);
+  try {
+    const result = await invoke(outlook ? 'apply_outlook_mail' : 'apply_local_mail', { action: operation });
+    const reports = new Map((result.items || []).map(item => [item.id, item]));
+    const failed = outlook ? ids.filter(id => reports.get(id)?.status !== 'synchronized') : [];
+    const count = ids.length - failed.length;
+    const problem = failed.length ? ` ${failed.length} not confirmed or pending. ${reports.get(failed[0])?.message || 'Check Outlook before retrying.'}` : '';
+    reportOperation(`${count} of ${ids.length} messages ${outlook ? 'synchronized' : 'updated'}.${problem}`);
+    if (count && ticket === state.list) {
+      if (activeRead && ids.includes(activeRead.id)) clearReader();
+      await refresh();
+    } else if (count) await refreshFolderBadges();
+  } catch (error) { reportOperation(error?.message || String(error)); }
+  finally {
+    ids.forEach(id => pendingOutlook.delete(String(id)));
+    bulkBusy = false;
+    if (selectedMail.size) paintSelection();
+  }
+}
+document.addEventListener('keydown', event => {
+  if (event.key === 'Escape' && selectedMail.size && !document.querySelector('dialog[open], .mail-context-menu')) resetSelection();
+});
 function mailRow(data) {
   const row = element('button', null, 'mail-row');
   row.type = 'button';
@@ -299,8 +399,9 @@ function mailRow(data) {
   row.append(sender, date, subject);
   row.dataset.messageId = String(data.id);
   messageRows.set(row, data);
-  row.onclick = () => openMessage(data.id, row);
-  mailMenus?.bindMessage(row, data, () => messageActions(data, row));
+  row.onclick = event => selectMail(event, row);
+  row.setAttribute('aria-pressed', 'false');
+  mailMenus?.bindMessage(row, data, () => selectedMail.has(row) ? { bulk: bulkCommands() } : messageActions(data, row));
   const card = element('div', null, 'mail-card');
   const actions = element('div', null, 'mail-row-actions');
   actions.setAttribute('role', 'group');
@@ -338,6 +439,7 @@ function formatDate(value) {
   return Number.isNaN(+date) ? value : date.toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' });
 }
 async function load() {
+  resetSelection();
   const ticket = ++state.list;
   nextPage = null;
   mailObserver.unobserve($('mail-tail'));
@@ -445,6 +547,8 @@ function senderHeader(message) {
   return line;
 }
 async function openMessage(id, row) {
+  resetSelection();
+  selectionAnchor = row;
   markPreviousRead(id);
   const ticket = ++state.reader;
   for (const item of $('rows').querySelectorAll('[aria-current]')) item.removeAttribute('aria-current');
@@ -934,7 +1038,7 @@ function showInboxJob(job) {
       ? `${label}: ${counts}. Background sync will continue.` : `${label} sync pass complete: ${counts}.`);
   // Do not interrupt reading or reset a scrolled list during automatic updates.
   const focus = document.activeElement;
-  if (job.total_inserted > renderedSyncTotal && state.view === 'mail' &&
+  if (!selectedMail.size && job.total_inserted > renderedSyncTotal && state.view === 'mail' &&
       !document.body.classList.contains('message-open') && $('index').scrollTop === 0 &&
       !$('index').contains(focus) && !$('workspace-sidebar').contains(focus)) {
     renderedSyncTotal = job.total_inserted;
