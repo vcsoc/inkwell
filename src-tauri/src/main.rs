@@ -25,6 +25,17 @@ async fn folders() -> Result<Vec<Folder>, String> {
     read(Workspace::folders).await
 }
 #[tauri::command]
+async fn mark_folder_read(
+    folder: String,
+) -> Result<outlook_mail_write::folder_read::Report, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let path = workspace_database().ok_or_else(|| StoreError::Missing.to_string())?;
+        outlook_mail_write::folder_read::mark(&path, &folder)
+    })
+    .await
+    .map_err(|_| "Could not start marking the folder as read.".to_owned())?
+}
+#[tauri::command]
 async fn messages(
     folder: String,
     search: String,
@@ -669,6 +680,7 @@ fn main() {
         })
         .invoke_handler(tauri::generate_handler![
             folders,
+            mark_folder_read,
             messages,
             workspace_results,
             message,

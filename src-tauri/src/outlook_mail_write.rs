@@ -1,5 +1,7 @@
 //! Provider-first mutations for connected Microsoft mail. Run on a blocking thread.
 
+pub mod folder_read;
+
 use inkwell_tauri::{
     OUTLOOK_FAVORITE_CATEGORY, OUTLOOK_PIN_CATEGORY, SCHEMA, ensure_message_pin_status,
 };
@@ -67,6 +69,7 @@ pub struct OutlookMailReport {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Operation {
     Read(bool),
+    FolderRead { starred: bool },
     Flag(bool),
     Category(ReservedCategory, bool),
     Folder { target: Target, copy: bool },
@@ -606,9 +609,18 @@ fn apply_one(
         return apply_category(db, row, category, enabled, request);
     }
     recheck(db, row, destination)?;
+    let marking_read = matches!(
+        operation,
+        Operation::Read(true) | Operation::FolderRead { .. }
+    );
+    let fields = if marking_read {
+        "id,parentFolderId,isReadReceiptRequested"
+    } else {
+        "id,parentFolderId"
+    };
     let current = request(
         Method::GET,
-        endpoint("messages", &row.remote, None, Some("id,parentFolderId")),
+        endpoint("messages", &row.remote, None, Some(fields)),
         None,
         200,
     )?;
@@ -617,6 +629,11 @@ fn apply_one(
         .ok_or_else(|| {
             Failure::failed("Microsoft returned an unexpected Outlook message identity.")
         })?;
+    if marking_read && current["isReadReceiptRequested"].as_bool() != Some(false) {
+        return Err(Failure::failed(
+            "Left unread because a read receipt was requested or Microsoft could not rule one out.",
+        ));
+    }
     let target = match operation {
         Operation::Folder { target, .. } => Some(get_target(request, target, destination)?),
         Operation::Delete => {
@@ -637,7 +654,25 @@ fn apply_one(
         .map_err(|_| Failure::failed(WORKSPACE))?;
     recheck(&tx, row, destination)?;
     let update = match operation {
-        Operation::Read(read) => {
+        Operation::Read(_) | Operation::FolderRead { .. } => {
+            if let Operation::FolderRead { starred } = operation {
+                let still_selected: bool = tx
+                    .query_row(
+                        "SELECT unread=1 AND (NOT ?2 OR starred=1) FROM main.messages WHERE id=?1",
+                        params![row.id, starred],
+                        |r| r.get(0),
+                    )
+                    .map_err(|_| Failure::failed(WORKSPACE))?;
+                if !still_selected
+                    || row
+                        .remote_folder
+                        .as_ref()
+                        .is_some_and(|f| f.remote != parent)
+                {
+                    return Err(Failure::failed(STALE));
+                }
+            }
+            let read = marking_read;
             let data = request(
                 Method::PATCH,
                 endpoint("messages", &row.remote, None, None),
@@ -814,6 +849,14 @@ mod tests {
         ) -> Result<Value, Failure> {
             let (want_method, want_path, want_body, want_status, result) =
                 self.0.pop_front().expect("unexpected Graph request");
+            if result
+                .as_ref()
+                .is_ok_and(|v| v.get("isReadReceiptRequested").is_some())
+            {
+                assert!(url.query_pairs().any(
+                    |(k, v)| k == "$select" && v == "id,parentFolderId,isReadReceiptRequested"
+                ));
+            }
             assert_eq!(url.scheme(), "https");
             assert_eq!(url.host_str(), Some("graph.microsoft.com"));
             assert_eq!(
@@ -840,6 +883,216 @@ mod tests {
             200,
             Ok(json!({"id":"row/+==","parentFolderId":parent})),
         )
+    }
+
+    fn read_preflight(receipt: Value) -> Call {
+        (
+            Method::GET,
+            MESSAGE,
+            None,
+            200,
+            Ok(json!({"id":"row/+==","parentFolderId":"InboxID","isReadReceiptRequested":receipt})),
+        )
+    }
+
+    #[test]
+    fn marking_read_requires_explicit_no_receipt_but_marking_unread_does_not() {
+        let (_temp, path) = workspace();
+        for call in [
+            get_message("InboxID"),
+            read_preflight(json!(true)),
+            read_preflight(Value::Null),
+            read_preflight(json!("false")),
+            read_preflight(json!(0)),
+        ] {
+            let report = perform(
+                &path,
+                OutlookMailAction::SetRead {
+                    ids: vec![4],
+                    read: true,
+                },
+                [call],
+            );
+            assert_eq!(report.items[0].status, OutlookMailStatus::Failed);
+            assert!(fields(&path).0);
+        }
+        let report = perform(
+            &path,
+            OutlookMailAction::SetRead {
+                ids: vec![4],
+                read: false,
+            },
+            [
+                get_message("InboxID"),
+                (
+                    Method::PATCH,
+                    MESSAGE,
+                    Some(json!({"isRead":false})),
+                    200,
+                    Ok(json!({"id":"row/+==","isRead":false})),
+                ),
+            ],
+        );
+        assert_eq!(report.synchronized, 1);
+    }
+
+    #[test]
+    fn bulk_read_checks_each_message_independently() {
+        let (_temp, path) = workspace();
+        Connection::open(&path).unwrap().execute(
+            "INSERT INTO messages(id,account_id,remote_key,folder,remote_folder_id) VALUES(11,1,'1:graph:second','inbox',7)",
+            [],
+        ).unwrap();
+        let second = "/v1.0/me/messages/second";
+        let report = perform(
+            &path,
+            OutlookMailAction::SetRead {
+                ids: vec![4, 11],
+                read: true,
+            },
+            [
+                read_preflight(json!(true)),
+                (
+                    Method::GET,
+                    second,
+                    None,
+                    200,
+                    Ok(
+                        json!({"id":"second","parentFolderId":"InboxID","isReadReceiptRequested":false}),
+                    ),
+                ),
+                (
+                    Method::PATCH,
+                    second,
+                    Some(json!({"isRead":true})),
+                    200,
+                    Ok(json!({"id":"second","isRead":true})),
+                ),
+            ],
+        );
+        assert_eq!(report.synchronized, 1);
+        assert_eq!(report.items[0].status, OutlookMailStatus::Failed);
+        assert_eq!(report.items[1].status, OutlookMailStatus::Synchronized);
+        assert!(fields(&path).0);
+        assert!(
+            !Connection::open(&path)
+                .unwrap()
+                .query_row("SELECT unread FROM messages WHERE id=11", [], |r| r
+                    .get::<_, bool>(0))
+                .unwrap()
+        );
+    }
+
+    fn folder_workspace() -> (tempfile::TempDir, std::path::PathBuf) {
+        let fixture = workspace();
+        Connection::open(&fixture.1)
+            .unwrap()
+            .execute_batch(
+                "
+            ALTER TABLE messages ADD COLUMN sender TEXT DEFAULT '';
+            ALTER TABLE messages ADD COLUMN subject TEXT DEFAULT '';
+            ALTER TABLE messages ADD COLUMN date TEXT DEFAULT '';
+            ALTER TABLE remote_folders ADD COLUMN path TEXT DEFAULT 'Outlook';
+            CREATE TABLE local_folders(id INTEGER PRIMARY KEY,name TEXT,parent TEXT);
+            CREATE TABLE settings(key TEXT PRIMARY KEY);
+            INSERT INTO local_folders VALUES (1,'Parent',''),(2,'Child','local-1');
+        ",
+            )
+            .unwrap();
+        fixture
+    }
+
+    #[test]
+    fn folder_read_pages_before_writes_and_excludes_children_and_unsafe_mail() {
+        let (_temp, path) = folder_workspace();
+        let db = Connection::open(&path).unwrap();
+        db.execute_batch(
+            "
+            WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<511)
+            INSERT INTO messages(folder) SELECT 'local-1' FROM n;
+            INSERT INTO messages(folder,unread) VALUES ('local-2',1),('local-1',0);
+        ",
+        )
+        .unwrap();
+        let run =
+            |key| folder_read::run::<Mock>(&path, key, |_| panic!("unexpected authorization"));
+        for key in [
+            "",
+            "all",
+            "local-01",
+            "local-3",
+            "remote:07",
+            "remote:100",
+            "remote",
+        ] {
+            assert!(run(key).is_err());
+        }
+        let report = run("local-1").unwrap();
+        assert_eq!(
+            serde_json::to_value(report).unwrap(),
+            json!({"changed":511,"failed":0,"errors":[]})
+        );
+        assert_eq!(run("local-1").unwrap().changed, 0);
+        assert_eq!(
+            db.query_row(
+                "SELECT unread FROM messages WHERE folder='local-2'",
+                [],
+                |r| r.get::<_, i64>(0)
+            )
+            .unwrap(),
+            1
+        );
+        db.execute_batch("INSERT INTO messages(folder,restore_destination_id) VALUES ('inbox',7);")
+            .unwrap();
+        let report = folder_read::run::<Mock>(&path, "inbox", |account| {
+            assert_eq!(account, 1);
+            Err("Permission denied".into())
+        })
+        .unwrap();
+        assert_eq!((report.changed, report.failed), (1, 5));
+        assert!(report.errors.contains(&"Permission denied".to_owned()));
+        assert!(fields(&path).0);
+        assert_eq!(
+            db.query_row(
+                "SELECT count(*) FROM messages WHERE folder='inbox' AND unread=0 AND id!=10",
+                [],
+                |r| r.get::<_, i64>(0)
+            )
+            .unwrap(),
+            0
+        );
+    }
+
+    #[test]
+    fn remote_folder_read_checks_receipts_and_requires_provider_ack() {
+        let (_temp, path) = folder_workspace();
+        let run = |calls: Vec<Call>| {
+            let mut mock = Some(Mock(calls.into()));
+            folder_read::run(&path, "remote:7", |account| {
+                assert_eq!(account, 1);
+                Ok(mock.take().unwrap())
+            })
+            .unwrap()
+        };
+        let blocked = run(vec![read_preflight(json!(true))]);
+        assert_eq!((blocked.changed, blocked.failed), (0, 3));
+        assert!(fields(&path).0);
+        let mut moved = read_preflight(json!(false));
+        moved.4.as_mut().unwrap()["parentFolderId"] = json!("Elsewhere");
+        assert_eq!(run(vec![moved]).changed, 0);
+        assert!(fields(&path).0);
+        let report = run(vec![
+            read_preflight(json!(false)),
+            (
+                Method::PATCH,
+                MESSAGE,
+                Some(json!({"isRead":true})),
+                200,
+                Ok(json!({"id":"row/+==","isRead":true})),
+            ),
+        ]);
+        assert_eq!((report.changed, report.failed), (1, 2));
+        assert!(!fields(&path).0);
     }
 
     fn get_categories(items: Value) -> Call {
@@ -950,7 +1203,7 @@ mod tests {
                 read: true,
             },
             [
-                get_message("InboxID"),
+                read_preflight(json!(false)),
                 (
                     Method::PATCH,
                     MESSAGE,
@@ -1329,7 +1582,7 @@ mod tests {
                 read: true,
             },
             [
-                get_message("InboxID"),
+                read_preflight(json!(false)),
                 (
                     Method::PATCH,
                     MESSAGE,

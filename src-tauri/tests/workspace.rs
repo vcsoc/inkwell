@@ -507,4 +507,28 @@ fn reads_bookmarked_folders_and_existing_wal_without_mutating_the_store() {
     assert_eq!(first.rows.len(), PAGE_SIZE as usize);
     assert_eq!(second.rows.len(), 1);
     assert!(!second.more);
+    writer
+        .execute_batch(
+            "UPDATE messages SET subject=' Re: FWD: re[2]:   TITLE ' WHERE id=7;
+        UPDATE messages SET subject='Fw: Title' WHERE id=8;",
+        )
+        .unwrap();
+    let grouped = inkwell_tauri::MailFilters {
+        threaded: true,
+        ..Default::default()
+    };
+    let threads = db
+        .filtered_messages("inbox", "", 0, "folder", &grouped)
+        .unwrap();
+    assert_eq!(threads.rows.len(), 1);
+    assert_eq!(threads.rows[0].thread_count, PAGE_SIZE as usize + 1);
+    let members = inkwell_tauri::MailFilters {
+        thread: threads.rows[0].thread.clone(),
+        ..Default::default()
+    };
+    let tail = db
+        .filtered_messages("inbox", "", PAGE_SIZE, "folder", &members)
+        .unwrap();
+    assert_eq!(tail.rows.len(), 1);
+    assert_eq!(tail.rows[0].id, 7);
 }

@@ -342,7 +342,7 @@ function selectMail(event, row) {
   const toggle = event.ctrlKey || event.metaKey;
   if (!toggle && !event.shiftKey) return openMessage(messageRows.get(row).id, row);
   if (event.shiftKey) {
-    const rows = [...$('rows').querySelectorAll('.mail-row')];
+    const rows = [...$('rows').querySelectorAll('.mail-row')].filter(item => !item.closest('[hidden]'));
     const start = rows.includes(selectionAnchor) ? selectionAnchor : row;
     const a = rows.indexOf(start), b = rows.indexOf(row);
     if (!toggle) selectedMail.clear();
@@ -438,7 +438,62 @@ function formatDate(value) {
   const date = new Date(value);
   return Number.isNaN(+date) ? value : date.toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' });
 }
+let threaded = false;
+try { threaded = localStorage.getItem('inkwell.threaded') === 'true'; } catch {}
+for (const [id, enabled, path] of [
+  ['individual-view', false, 'M4 5h16M4 12h16M4 19h16'],
+  ['thread-view', true, 'M3 4h18v5H3zM6 9v10h4m-4-5h4m3 0h8m-8 5h8'],
+]) {
+  const button = $(id);
+  button.append(lineIcon(path, 'action-icon'));
+  button.onclick = () => {
+    if (threaded === enabled) return;
+    threaded = enabled;
+    try { localStorage.setItem('inkwell.threaded', String(threaded)); } catch {}
+    clearReader();
+    void load();
+  };
+}
+function listRow(data, args) {
+  const head = mailRow(data);
+  if (!threaded || !data.thread || data.thread_count < 2) return head;
+  const group = element('section', null, 'mail-thread');
+  const children = element('div', null, 'thread-children');
+  children.hidden = true;
+  let offset = 0, loading = false;
+  const more = action('Show more replies', fetchReplies);
+  async function fetchReplies() {
+    if (loading) return;
+    loading = true;
+    more.disabled = true;
+    more.textContent = 'Loading replies...';
+    children.append(more);
+    try {
+      const page = await invoke('messages', { ...args, offset, filters: { ...args.filters, threaded: false, thread: data.thread } });
+      if (!group.isConnected) return;
+      offset += page.rows.length;
+      more.before(...page.rows.filter(item => item.id !== data.id).map(mailRow));
+      if (page.more && page.rows.length) more.textContent = 'Show more replies';
+      else more.remove();
+    } catch (error) { more.textContent = 'Retry loading replies'; reportOperation(errorMessage(error)); }
+    finally { loading = false; more.disabled = false; }
+  }
+  const toggle = action(`${data.thread_count} messages${data.thread_unread ? ` · ${data.thread_unread} unread` : ''}`, () => {
+    children.hidden = !children.hidden;
+    toggle.setAttribute('aria-expanded', String(!children.hidden));
+    if (!children.hidden && !offset) void fetchReplies();
+    if (children.hidden && [...selectedMail].some(row => children.contains(row))) resetSelection();
+  });
+  toggle.className = 'thread-toggle';
+  toggle.setAttribute('aria-label', toggle.textContent);
+  toggle.setAttribute('aria-expanded', 'false');
+  group.append(head, toggle, children);
+  return group;
+}
 async function load() {
+  $('mail-view').hidden = !['mail', 'search'].includes(state.view);
+  $('individual-view').setAttribute('aria-pressed', String(!threaded));
+  $('thread-view').setAttribute('aria-pressed', String(threaded));
   resetSelection();
   const ticket = ++state.list;
   nextPage = null;
@@ -470,6 +525,7 @@ async function load() {
   try {
     const controls = $('mail-filters').elements;
     const filters = { unread: controls.unread.checked, starred: controls.starred.checked, from: controls.from.value || null, to: controls.to.value || null, oldest: controls.order.value === 'oldest' };
+    filters.threaded = threaded;
     const [result, hits] = await Promise.all([
       isMail ? invoke('messages', { folder, search, offset, scope: view === 'search' ? 'all' : scope, filters }) : invoke('contacts'),
       view === 'search' && !offset ? invoke('workspace_results', { query: search }) : null,
@@ -484,7 +540,8 @@ async function load() {
       }
       return;
     }
-    const rows = result.rows.map(mailRow);
+    const args = { folder, search, scope: view === 'search' ? 'all' : scope, filters };
+    const rows = result.rows.map(item => listRow(item, args));
     const groups = [];
     if (hits) {
       const addGroup = (label, items, activate) => {
@@ -661,7 +718,17 @@ function folderActions(folder) {
     delete: id ? async () => {
       if (window.confirm('Delete this empty local folder?')) await localMail({ action: 'delete_folder', folder_id: id });
     } : null,
-    markRead: id ? () => localMail({ action: 'mark_folder_read', folder_id: id }) : null,
+    markRead: async () => {
+      if (!window.confirm(`Mark all cached messages in ${folder.label} as read? Subfolders are not included.`)) return;
+      const ticket = state.list;
+      reportOperation(`Marking ${folder.label} as read...`);
+      try {
+        const report = await invoke('mark_folder_read', { folder: folder.key });
+        if (ticket === state.list && state.view === 'mail') await refresh();
+        else await refreshFolderBadges();
+        reportOperation(`${report.changed} marked read, ${report.failed} skipped or failed. ${(report.errors || []).join(' ')}`);
+      } catch (error) { reportOperation(errorMessage(error)); }
+    },
   };
 }
 async function composeFromMessage(id, kind) {
@@ -970,7 +1037,25 @@ syncButton.setAttribute('aria-label', syncButton.title);
 wordmark.setAttribute('aria-label', 'Inkwell: Sync Outlook folders');
 wordmark.title = 'Double-click to sync Outlook folders (Enter or Space with keyboard)';
 const sidebarToggle = $('toggle-sidebar');
+const folderTip = $('folder-tip');
+const sidebar = $('workspace-sidebar');
+function dismissTip() { folderTip.hidden = true; }
+function showTip(event) {
+  const row = event.target.closest('button');
+  if (document.body.dataset.sidebar !== 'collapsed' || !row) return dismissTip();
+  const box = row.getBoundingClientRect();
+  folderTip.textContent = row.title || row.getAttribute('aria-label') || row.textContent;
+  folderTip.hidden = false;
+  folderTip.style.left = `${sidebar.getBoundingClientRect().right + 6}px`;
+  folderTip.style.top = `${Math.max(4, Math.min(innerHeight - folderTip.offsetHeight - 4, box.top + (box.height - folderTip.offsetHeight) / 2))}px`;
+}
+sidebar.addEventListener('pointerover', showTip);
+sidebar.addEventListener('focusin', showTip);
+for (const event of ['scroll', 'pointerleave', 'pointerdown', 'focusout', 'contextmenu']) sidebar.addEventListener(event, dismissTip);
+window.addEventListener('blur', dismissTip);
+window.addEventListener('resize', dismissTip);
 function setSidebar(collapsed) {
+  dismissTip();
   document.body.dataset.sidebar = collapsed ? 'collapsed' : 'expanded';
   sidebarToggle.setAttribute('aria-expanded', String(!collapsed));
   sidebarToggle.setAttribute('aria-label', collapsed ? 'Expand sidebar' : 'Collapse sidebar');
@@ -1122,7 +1207,7 @@ async function appendMailPage() {
   try {
     const result = await invoke('messages', { ...page.args, offset: page.offset });
     if (page !== nextPage || page.ticket !== state.list) return;
-    $('rows').append(...result.rows.map(mailRow));
+    $('rows').append(...result.rows.map(item => listRow(item, page.args)));
     page.offset += result.rows.length;
     $('mail-tail-status').textContent = '';
     if (result.more && result.rows.length) mailObserver.observe($('mail-tail'));

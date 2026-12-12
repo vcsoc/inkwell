@@ -4,6 +4,19 @@ use unicode_normalization::UnicodeNormalization;
 
 pub(crate) fn register(db: &Connection) -> Result<()> {
     db.create_scalar_function(
+        "inkwell_thread",
+        2,
+        FunctionFlags::SQLITE_DETERMINISTIC | FunctionFlags::SQLITE_INNOCUOUS,
+        |ctx| {
+            let subject = crate::drafts::subject_key(&ctx.get::<String>(0)?);
+            if subject.is_empty() {
+                Ok(format!("id:{}", ctx.get::<i64>(1)?))
+            } else {
+                Ok(format!("subject:{subject}"))
+            }
+        },
+    )?;
+    db.create_scalar_function(
         "inkwell_search_key",
         1,
         FunctionFlags::SQLITE_DETERMINISTIC | FunctionFlags::SQLITE_INNOCUOUS,

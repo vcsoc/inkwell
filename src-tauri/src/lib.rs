@@ -177,6 +177,8 @@ pub struct MailFilters {
     pub from: Option<String>,
     pub to: Option<String>,
     pub oldest: bool,
+    pub threaded: bool,
+    pub thread: Option<String>,
 }
 impl MailFilters {
     pub fn valid(&self) -> bool {
@@ -214,6 +216,9 @@ pub struct MessageRow {
     pub local: bool,
     pub outlook_account: Option<String>,
     pub in_trash: bool,
+    pub thread: Option<String>,
+    pub thread_count: usize,
+    pub thread_unread: usize,
 }
 #[derive(Serialize)]
 pub struct MessagePage {
@@ -419,6 +424,10 @@ impl Workspace {
             clause.push_str(" AND substr(date,1,10)<=?");
             bindings.push(date.clone().into());
         }
+        if let Some(thread) = &filters.thread {
+            clause.push_str(" AND inkwell_thread(subject,id)=?");
+            bindings.push(thread.clone().into());
+        }
         let order = if filters.oldest {
             "date ASC,id ASC"
         } else {
@@ -464,9 +473,22 @@ impl Workspace {
         } else {
             "0"
         };
-        let sql = format!(
-            "{cte}SELECT id,sender,subject,date,unread,starred,{attachment_status},({local}),{outlook},(folder='trash' OR EXISTS(SELECT 1 FROM remote_folders WHERE id=messages.remote_folder_id AND well_known='deleteditems')),{flagged},{pinned} AS preview_pinned FROM messages WHERE {clause} ORDER BY preview_pinned DESC,{order} LIMIT ? OFFSET ?"
+        let columns = format!(
+            "id,sender,subject,date,unread,starred,{attachment_status},({local}),{outlook},(folder='trash' OR EXISTS(SELECT 1 FROM remote_folders WHERE id=messages.remote_folder_id AND well_known='deleteditems')),{flagged},{pinned} AS preview_pinned"
         );
+        // Rank the full filtered result before paging, so distant replies stay together.
+        let sql = if filters.threaded && filters.thread.is_none() {
+            format!("{cte}SELECT * FROM (SELECT {columns}, ink_thread,
+                count(*) OVER groupset, sum(unread) OVER groupset,
+                row_number() OVER (groupset ORDER BY CAST({pinned} AS INTEGER) DESC,{order}) AS position
+                FROM (SELECT *,inkwell_thread(subject,id) AS ink_thread FROM messages WHERE {clause}) AS messages
+                WINDOW groupset AS (PARTITION BY ink_thread)) WHERE position=1
+                ORDER BY preview_pinned DESC,{order} LIMIT ? OFFSET ?")
+        } else {
+            format!(
+                "{cte}SELECT {columns},NULL,1,unread FROM messages WHERE {clause} ORDER BY preview_pinned DESC,{order} LIMIT ? OFFSET ?"
+            )
+        };
         let mut statement = self.0.prepare(&sql)?;
         let read = |row: &Row<'_>| {
             Ok(MessageRow {
@@ -482,6 +504,9 @@ impl Workspace {
                 in_trash: row.get(9)?,
                 flagged: row.get(10)?,
                 pinned: row.get(11)?,
+                thread: row.get(12)?,
+                thread_count: row.get::<_, i64>(13)? as usize,
+                thread_unread: row.get::<_, i64>(14)? as usize,
             })
         };
         let mut rows: Vec<MessageRow> = statement

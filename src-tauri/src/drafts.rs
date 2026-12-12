@@ -38,7 +38,7 @@ fn strip_reply(subject: &str) -> Option<&str> {
         && number.chars().all(|c| c.is_ascii_digit()))
     .then_some(rest)
 }
-fn subject_key(subject: &str) -> String {
+pub(crate) fn subject_key(subject: &str) -> String {
     let normalized: String = subject.nfc().collect();
     let mut value = normalized.as_str();
     while let Some(rest) = strip_reply(value) {

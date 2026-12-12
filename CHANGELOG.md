@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.2.0-alpha.24
+
+- Keep the wordmark fixed when collapsing the sidebar; add instant folder tooltips, compact search and inset date clear buttons.
+- Switch between individual messages and persistent subject threads, including replies and forwards.
+- Mark all cached messages in a folder as read. Leave Outlook messages unread if a receipt was requested or the request status cannot be verified.
+
 ## 0.2.0-alpha.23
 
 - Expand Move To and Copy To destinations as folder trees. Find all from sender searches cached mail by exact address across folders.

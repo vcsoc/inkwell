@@ -19,6 +19,7 @@
     <script src="app.js" defer></script>
   </head>
   <body>
+    <div class="workspace-top">
     <div class="brand-cell">
       <button class="wordmark" id="wordmark-sync" type="button" aria-label="Inkwell: Sync Outlook Inbox" title="Double-click to sync Outlook Inbox (Enter or Space with keyboard)"><span class="wordmark-name">inkwell</span><span class="wordmark-mark">&reg;</span></button>
     </div>
@@ -45,6 +46,7 @@
         <button id="refresh" class="toolbar-icon" type="button" aria-label="Refresh" title="Refresh local workspace data"></button>
       </div>
     </header>
+    </div>
     <aside id="workspace-sidebar" aria-label="Workspace navigation">
         <div id="workspace-heading"></div>
         <nav id="sections" aria-label="Workspace sections">
@@ -53,15 +55,21 @@
           <button data-view="contacts" type="button" aria-pressed="false">Contacts</button>
           <button data-view="theme" type="button" aria-pressed="false">Theme Studio</button>
         </nav>
-        <button id="email-rules" type="button" title="Manage email rules">Email rules</button>
+        <button id="email-rules" aria-label="Email rules" type="button" title="Manage email rules">Email rules</button>
         <nav id="folders" aria-label="Mail folders"></nav>
         <nav id="unread-folders" aria-label="Unread folders"></nav>
     </aside>
+    <div id="folder-tip" role="tooltip" hidden></div>
     <div id="sidebar-splitter" role="separator" aria-label="Resize sidebar" aria-orientation="vertical" aria-controls="workspace-sidebar" tabindex="0"></div>
     <main>
       <section id="index" aria-labelledby="title">
         <nav id="mail-tabs" aria-label="Open mail tabs" hidden></nav>
-        <div class="view-header"><h1 id="title">Inbox</h1></div>
+        <div class="view-header"><h1 id="title">Inbox</h1>
+          <div id="mail-view" role="group" aria-label="Message grouping">
+            <button type="button" id="individual-view" aria-label="Individual messages" title="Individual messages"></button>
+            <button type="button" id="thread-view" aria-label="Group by subject" title="Group by subject, including replies and forwards"></button>
+          </div>
+        </div>
         <p id="status" role="status"></p>
         <div id="bulk-actions" role="group" aria-label="Selected messages" hidden></div>
         <div id="rows"></div>
