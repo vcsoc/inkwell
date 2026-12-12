@@ -43,7 +43,7 @@ const { app } = require('../src-tauri/tauri.conf.json');
             return { total: 2, running: false, analyzed: rows.length, groups: ['Urgent', 'Opportunities', 'Advertisements', 'Junk', 'Other'].map(name => ({ name, rows: name === 'Urgent' ? rows : [] })) };
           }
           case 'assistant_control': {
-            const assistant = f.assistant ||= { enabled: false, setup: false, jobs: [] };
+            const assistant = f.assistant ||= { enabled: false, setup: false, jobs: [], unsubscribed: { 'sender@example.test': 1767312000 } };
             if (args.command === 'enable') assistant.enabled = true;
             if (args.command === 'start') assistant.jobs = args.ids.map(id => ({ id, title: `Newsletter ${id}`, state: 'running', log: ['Review started.'] }));
             if (args.command === 'stop') assistant.jobs.find(j => j.id === args.job).state = 'stopped';
@@ -61,7 +61,7 @@ const { app } = require('../src-tauri/tauri.conf.json');
             if (args.filters.thread) return { rows: [3, 2, 1].map(id => ({ id, subject: 'Topic', sender: 'Friend <friend@example.test>', outlook_account: 'work@example.test', date: '2026-01-01' })), more: false };
             if (!f.paginate) return { rows: [], more: false };
             const count = args.offset ? 3 : 50;
-            return { rows: Array.from({ length: count }, (_, i) => ({ id: 1 + args.offset + i, outlook_account: 'work@example.test', sender: 'Fixture <sender@example.test>', subject: `Message ${1 + args.offset + i}`, date: '2026-01-01' })), more: !args.offset };
+            return { rows: Array.from({ length: count }, (_, i) => ({ id: 1 + args.offset + i, outlook_account: 'work@example.test', sender: i === 1 ? 'Other <other@example.test>' : 'Fixture <sender@example.test>', subject: `Message ${1 + args.offset + i}`, date: i === 2 ? '2026-01-05' : '2026-01-01' })), more: !args.offset };
           }
           case 'cached_folder_placements': return args.id === 371 ? [['local-92', 'Notes', 9]] : [];
           case 'message': return { subject: `Message ${args.id}`, sender: 'Fixture', recipient: 'test', body: 'Sample' };
@@ -212,6 +212,9 @@ const { app } = require('../src-tauri/tauri.conf.json');
     await page.getByRole('menu', { name: 'Message actions' }).waitFor();
     await page.keyboard.press('Escape');
     const rows = page.locator('.mail-row');
+    assert.equal(await rows.nth(0).locator('.unsubscribe-pill').textContent(), 'Unsubscribed');
+    assert.equal(await rows.nth(1).locator('.unsubscribe-pill').count(), 0);
+    assert.equal(await rows.nth(2).locator('.unsubscribe-pill.received-later').count(), 1);
     const bulk = page.getByRole('group', { name: 'Selected messages' });
     await rows.nth(48).click();
     await rows.nth(51).click({ modifiers: ['Shift'] });

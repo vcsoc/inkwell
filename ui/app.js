@@ -474,6 +474,22 @@ async function applyBulk(operation, outlook) {
 document.addEventListener('keydown', event => {
   if (event.key === 'Escape' && selectedMail.size && !document.querySelector('dialog[open], .mail-context-menu')) resetSelection();
 });
+function showSubscription(row, data) {
+  const email = senderIdentity(data.sender).email;
+  const confirmed = email && window.InkwellAssistant?.unsubscribedAt(email);
+  if (typeof confirmed !== 'number') return;
+  const date = row.querySelector('.date');
+  const pill = row.querySelector('.unsubscribe-pill') || element('span', 'Unsubscribed', 'unsubscribe-pill');
+  const later = confirmed > 0 && Date.parse(data.date) > confirmed * 1000;
+  pill.classList.toggle('received-later', later);
+  pill.title = (confirmed ? `Unsubscribed on ${new Date(confirmed * 1000).toLocaleString()}.` : 'Unsubscription confirmed.') +
+    (later ? ' This message arrived after confirmation.' : '');
+  pill.setAttribute('aria-label', pill.title);
+  date.prepend(pill);
+}
+window.addEventListener('inkwell-unsubscribed', () => {
+  for (const row of $('rows').querySelectorAll('.mail-row')) showSubscription(row, messageRows.get(row));
+});
 function mailRow(data) {
   const row = element('button', null, 'mail-row');
   row.type = 'button';
@@ -483,6 +499,7 @@ function mailRow(data) {
   const subject = element('span', data.subject || '(No subject)', 'subject');
 
   row.append(sender, date, subject);
+  showSubscription(row, data);
   row.dataset.messageId = String(data.id);
   messageRows.set(row, data);
   row.onclick = event => selectMail(event, row);

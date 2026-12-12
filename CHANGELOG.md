@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.4
+
+- Show a persistent Unsubscribed badge beside the date on messages from confirmed sender addresses. Highlight messages received after confirmation in amber.
+
 ## 0.2.3
 
 - Add Inkwell Assistant above All Folders, with local Inbox classification, color-coded groups sorted newest first, and an integrated message reader.

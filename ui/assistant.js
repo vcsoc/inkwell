@@ -96,6 +96,9 @@ window.InkwellAssistant = (() => {
   function render(data) {
     const previous = snapshot;
     snapshot = data;
+    if (JSON.stringify(previous?.unsubscribed) !== JSON.stringify(data.unsubscribed)) {
+      window.dispatchEvent(new Event('inkwell-unsubscribed'));
+    }
     const waiting = data.jobs.filter(active).length;
     const confirmed = data.jobs.filter(j => j.state === 'confirmed').length;
     toggle.textContent = data.setup ? 'Cancel setup' : data.enabled ? 'Disable assistant' : 'Enable assistant';
@@ -155,5 +158,5 @@ window.InkwellAssistant = (() => {
     show('activity');
     void control('start', { ids });
   }
-  return { start, mount, leave };
+  return { start, mount, leave, unsubscribedAt: email => snapshot?.unsubscribed?.[email.toLowerCase()] };
 })();

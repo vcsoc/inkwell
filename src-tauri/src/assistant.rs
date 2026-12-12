@@ -2,7 +2,7 @@ use crate::{assistant_browser as browser, assistant_model as model};
 use inkwell_tauri::{Workspace, workspace_database};
 use serde::{Deserialize, Serialize};
 use std::{
-    collections::BTreeSet,
+    collections::{BTreeMap, BTreeSet},
     path::{Path, PathBuf},
     sync::{
         Arc, Mutex, OnceLock,
@@ -18,12 +18,51 @@ pub struct Snapshot {
     setup: bool,
     status: String,
     jobs: Vec<Job>,
+    #[serde(default)]
+    unsubscribed: BTreeMap<String, i64>,
+}
+
+impl Snapshot {
+    fn record_confirmation(&mut self, index: usize) {
+        let job = &self.jobs[index];
+        if job.state != "confirmed" {
+            return;
+        }
+        // Older history stored only the display title and UTC activity log.
+        let sender = job
+            .sender
+            .as_deref()
+            .or_else(|| job.title.split_once(" — ").map(|p| p.0));
+        let Some(sender) = sender else {
+            return;
+        };
+        let address = sender
+            .trim()
+            .strip_suffix('>')
+            .and_then(|s| s.rsplit_once('<').map(|p| p.1))
+            .unwrap_or(sender)
+            .trim()
+            .to_lowercase();
+        if !address.contains('@') || address.chars().any(char::is_whitespace) {
+            return;
+        }
+        let timestamp = job
+            .log
+            .last()
+            .and_then(|line| line.get(..19))
+            .and_then(|date| chrono::NaiveDateTime::parse_from_str(date, "%Y-%m-%d %H:%M:%S").ok())
+            .map_or(0, |date| date.and_utc().timestamp());
+        let saved = self.unsubscribed.entry(address).or_default();
+        *saved = (*saved).max(timestamp);
+    }
 }
 #[derive(Clone, Serialize, Deserialize)]
 struct Job {
     id: u64,
     message_id: i64,
     title: String,
+    #[serde(default)]
+    sender: Option<String>,
     state: String,
     log: Vec<String>,
     #[serde(skip)]
@@ -63,6 +102,9 @@ fn state() -> Result<std::sync::MutexGuard<'static, Manager>, String> {
             snapshot.setup = false;
             snapshot.status = "Setup interrupted. Enable to resume.".into();
         }
+        for index in 0..snapshot.jobs.len() {
+            snapshot.record_confirmation(index);
+        }
         for job in &mut snapshot.jobs {
             if job.active() {
                 job.state = "interrupted".into();
@@ -94,13 +136,14 @@ impl Manager {
 }
 fn change(id: u64, update: impl FnOnce(&mut Job)) -> Result<(), String> {
     let mut manager = state()?;
-    let job = manager
+    let index = manager
         .snapshot
         .jobs
-        .iter_mut()
-        .find(|j| j.id == id)
+        .iter()
+        .position(|j| j.id == id)
         .ok_or("Job not found.")?;
-    update(job);
+    update(&mut manager.snapshot.jobs[index]);
+    manager.snapshot.record_confirmation(index);
     manager.save()
 }
 fn note(id: u64, text: &str) -> Result<(), String> {
@@ -394,6 +437,7 @@ pub fn control(command: &str, ids: Vec<i64>, job_id: Option<u64>) -> Result<Snap
                     id: next,
                     message_id,
                     title: format!("{} — {}", msg.sender, msg.subject),
+                    sender: Some(msg.sender),
                     state: "queued".into(),
                     log: vec![],
                     cancel: Arc::default(),
@@ -503,11 +547,25 @@ mod tests {
         }
     }
     #[test]
+    fn confirmed_sender_survives_history_clear() {
+        let mut state: Snapshot = serde_json::from_value(serde_json::json!({"enabled":false,"setup":false,"status":"", "jobs":[
+            {"id":1,"message_id":2,"title":"Promo <Offers@example.test> — News","state":"confirmed","log":["2026-01-02 00:00:00 UTC  Confirmed"]},
+            {"id":2,"message_id":3,"title":"other@example.test — News","state":"unconfirmed","log":[]}
+        ]})).unwrap();
+        state.record_confirmation(0);
+        state.record_confirmation(1);
+        state.jobs.clear();
+        let saved: Snapshot = serde_json::from_slice(&serde_json::to_vec(&state).unwrap()).unwrap();
+        assert_eq!(saved.unsubscribed.len(), 1);
+        assert_eq!(saved.unsubscribed["offers@example.test"], 1767312000);
+    }
+    #[test]
     fn history_excludes_private_navigation_tokens() {
         let job = Job {
             id: 1,
             message_id: 12,
             title: "Sample".into(),
+            sender: None,
             state: "review".into(),
             log: vec![],
             cancel: Arc::default(),
