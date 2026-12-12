@@ -296,8 +296,23 @@ function resetSelection() {
   selectedMail.clear();
   paintSelection();
 }
+function selectionRoot(row) {
+  return row.closest('.mail-thread')?.querySelector('.mail-row') || row;
+}
+function selectedItems() {
+  const items = new Map();
+  for (const row of selectedMail) {
+    const head = messageRows.get(row);
+    for (const item of head.members || [head]) items.set(item.id, item);
+  }
+  return [...items.values()];
+}
+function selectionCount() {
+  return [...selectedMail].reduce((sum, row) => sum + (messageRows.get(row).thread_count || 1), 0);
+}
 function bulkCommands() {
-  const items = [...selectedMail].map(row => messageRows.get(row));
+  const items = selectedItems();
+  if (selectionCount() !== items.length || items.length > 500) return [];
   const outlook = items.every(item => item.outlook_account);
   const local = items.every(item => item.local && !item.outlook_account);
   const trash = items.every(item => item.in_trash);
@@ -323,31 +338,66 @@ function bulkCommands() {
 }
 function paintSelection() {
   const bar = $('bulk-actions');
-  for (const row of $('rows').querySelectorAll('.mail-row')) row.setAttribute('aria-pressed', String(selectedMail.has(row)));
+  for (const row of $('rows').querySelectorAll('.mail-row')) row.setAttribute('aria-pressed', String(selectedMail.has(selectionRoot(row))));
   bar.hidden = !selectedMail.size;
   bar.replaceChildren();
   if (bar.hidden) return;
-  bar.append(element('strong', `${selectedMail.size} selected`));
-  const sources = new Set([...selectedMail].map(row => messageRows.get(row).outlook_account ? 'Outlook' : messageRows.get(row).local ? 'local' : 'unsupported'));
-  if (sources.size > 1 || sources.has('unsupported')) bar.append(element('span', 'Select only Outlook mail or only local mail.'));
-  else if (selectedMail.size > 500) bar.append(element('span', 'Select up to 500 messages.'));
+  const count = selectionCount();
+  bar.append(element('strong', `${count} selected`));
+  const items = selectedItems();
+  const sources = new Set(items.map(item => item.outlook_account ? 'Outlook' : item.local ? 'local' : 'unsupported'));
+  if (count > 500) bar.append(element('span', 'Select up to 500 messages or switch to individual view.'));
+  else if (items.length !== count) {
+    const error = [...selectedMail].some(row => messageRows.get(row).threadError);
+    bar.append(element('span', error ? 'Could not load the whole thread. Refresh before acting.' : 'Loading thread members...'));
+    if (!error && [...selectedMail].some(row => {
+      const item = messageRows.get(row);
+      return item.threadArgs && !item.members && !item.threadLoading;
+    })) void resolveSelection();
+  } else if (sources.size > 1 || sources.has('unsupported')) bar.append(element('span', 'Select only Outlook mail or only local mail.'));
   for (const { label, run } of bulkCommands()) {
     const control = action(label, typeof run === 'function' ? run : null);
     control.disabled = typeof run !== 'function';
-    control.title = control.disabled ? run : `${label} (${selectedMail.size})`;
+    control.title = control.disabled ? run : `${label} (${count})`;
     bar.append(control);
   }
   bar.append(action('Clear selection', resetSelection));
 }
+async function resolveSelection() {
+  const ticket = state.list;
+  for (const row of [...selectedMail]) {
+    if (ticket !== state.list || !selectedMail.has(row)) continue;
+    const data = messageRows.get(row);
+    if (!data.threadArgs || data.members || data.threadLoading) continue;
+    data.threadLoading = true;
+    try {
+      const members = new Map();
+      let offset = 0;
+      do {
+        const page = await invoke('messages', { ...data.threadArgs, offset });
+        if (ticket !== state.list) return;
+        for (const item of page.rows) members.set(item.id, item);
+        offset += page.rows.length;
+        if (!page.more || !page.rows.length || offset >= data.thread_count) break;
+      } while (selectedMail.has(row));
+      if (!selectedMail.has(row)) continue;
+      if (members.size !== data.thread_count || !members.has(data.id)) throw Error('Thread changed');
+      data.members = [...members.values()];
+    } catch { data.threadError = true; }
+    finally { data.threadLoading = false; }
+  }
+  if (ticket === state.list && selectedMail.size) paintSelection();
+}
 function selectMail(event, row) {
   const toggle = event.ctrlKey || event.metaKey;
   if (!toggle && !event.shiftKey) return openMessage(messageRows.get(row).id, row);
+  row = selectionRoot(row);
   if (event.shiftKey) {
     const rows = [...$('rows').querySelectorAll('.mail-row')].filter(item => !item.closest('[hidden]'));
     const start = rows.includes(selectionAnchor) ? selectionAnchor : row;
     const a = rows.indexOf(start), b = rows.indexOf(row);
     if (!toggle) selectedMail.clear();
-    for (const item of rows.slice(Math.min(a, b), Math.max(a, b) + 1)) selectedMail.add(item);
+    for (const item of rows.slice(Math.min(a, b), Math.max(a, b) + 1)) selectedMail.add(selectionRoot(item));
     selectionAnchor = start;
   } else {
     if (!selectedMail.size && selectionAnchor?.isConnected) selectedMail.add(selectionAnchor);
@@ -393,7 +443,7 @@ async function runMailChange(operation, outlook) {
 async function applyBulk(operation, outlook) {
   if (bulkBusy) return;
   const { ids } = operation;
-  const current = new Set([...selectedMail].map(row => messageRows.get(row).id));
+  const current = new Set(selectedItems().map(item => item.id));
   if (ids.length !== current.size || ids.some(id => !current.has(id) || pendingOutlook.has(String(id)))) return;
   if (operation.action === 'permanently_delete' && !window.confirm(`Permanently delete ${ids.length} messages from Outlook? This cannot be undone.`)) return;
   if ((operation.action === 'trash' || operation.folder === 'trash') && !window.confirm(`Move ${ids.length} messages to Trash?`)) return;
@@ -436,7 +486,12 @@ function mailRow(data) {
   messageRows.set(row, data);
   row.onclick = event => selectMail(event, row);
   row.setAttribute('aria-pressed', 'false');
-  mailMenus?.bindMessage(row, data, () => selectedMail.has(row) ? { bulk: bulkCommands() } : messageActions(data, row));
+  mailMenus?.bindMessage(row, data, () => {
+    const actions = messageActions(data, row);
+    const root = selectionRoot(row);
+    if (!selectedMail.has(root) || (selectedMail.size === 1 && root.closest('.mail-thread'))) return actions;
+    return { bulk: [...bulkCommands(), { label: 'Create rule', run: actions.createRule }] };
+  });
   const card = element('div', null, 'mail-card');
   const actions = element('div', null, 'mail-row-actions');
   actions.setAttribute('role', 'group');
@@ -549,6 +604,7 @@ for (const [id, enabled, path] of [
 function listRow(data, args) {
   const head = mailRow(data);
   if (!threaded || !data.thread || data.thread_count < 2) return head;
+  data.threadArgs = { ...args, filters: { ...args.filters, threaded: false, thread: data.thread } };
   const group = element('section', null, 'mail-thread');
   const children = element('div', null, 'thread-children');
   children.hidden = true;
@@ -565,6 +621,7 @@ function listRow(data, args) {
       if (!group.isConnected) return;
       offset += page.rows.length;
       more.before(...page.rows.filter(item => item.id !== data.id).map(mailRow));
+      if (selectedMail.size) paintSelection();
       if (page.more && page.rows.length) more.textContent = 'Show more replies';
       else more.remove();
     } catch (error) { more.textContent = 'Retry loading replies'; reportOperation(errorMessage(error)); }
@@ -699,7 +756,8 @@ function senderHeader(message) {
 }
 async function openMessage(id, row) {
   resetSelection();
-  selectionAnchor = row;
+  selectionAnchor = selectionRoot(row);
+  if (row.closest('.mail-thread')) { selectedMail.add(selectionAnchor); paintSelection(); }
   markPreviousRead(id);
   const ticket = ++state.reader;
   for (const item of $('rows').querySelectorAll('[aria-current]')) item.removeAttribute('aria-current');
@@ -845,10 +903,35 @@ async function printMail(id) {
   document.body.append(print);
   try { window.print(); } finally { print.remove(); }
 }
-function messageActions(data, row) {
+async function threadAction(row, action, fields) {
+  const root = selectionRoot(row);
+  const data = messageRows.get(root);
+  if (data.thread_count > 500) return reportOperation('Select up to 500 messages in individual view.');
+  if (!selectedMail.has(root) || selectedMail.size !== 1) {
+    selectedMail.clear();
+    selectedMail.add(root);
+    selectionAnchor = root;
+  }
+  if (!data.members) {
+    if (data.threadLoading) return reportOperation('Loading thread members. Try again in a moment.');
+    await resolveSelection();
+  }
+  if (!root.isConnected || !selectedMail.has(root) || selectedMail.size !== 1 || !data.members) return;
+  const items = data.members;
   const connected = Boolean(data.outlook_account);
-  const update = (action, fields = {}) => () => localMail({ action, ids: [data.id], ...fields });
+  if (items.some(item => connected ? !item.outlook_account : !item.local || item.outlook_account)) {
+    return reportOperation('Mixed local and connected thread. Select messages separately in individual view.');
+  }
+  if (action === 'unsubscribe') return window.InkwellAssistant.start(items.map(item => item.id));
+  if (action === 'permanently_delete' && items.some(item => !item.in_trash)) return reportOperation('Select Trash messages separately.');
+  await applyBulk({ action, ids: items.map(item => item.id), ...fields }, connected);
+}
+function messageActions(data, row) {
+  const wholeThread = Boolean(row.closest('.mail-thread'));
+  const connected = Boolean(data.outlook_account);
+  const update = (action, fields = {}) => () => wholeThread ? threadAction(row, action, fields) : localMail({ action, ids: [data.id], ...fields });
   const outlook = (action, fields = {}) => async () => {
+    if (wholeThread) return threadAction(row, action, fields);
     const itemKey = `${data.id}`;
     if (pendingOutlook.has(itemKey)) return;
     pendingOutlook.add(itemKey);
@@ -882,13 +965,16 @@ function messageActions(data, row) {
     replyAll: 'Full recipient headers are not available in this preview.',
     forward: () => composeFromMessage(data.id, 'forward'),
     editAsNew: () => composeFromMessage(data.id, 'new'),
-    unsubscribe: () => window.InkwellAssistant.start([data.id]),
+    unsubscribe: () => wholeThread ? threadAction(row, 'unsubscribe', {}) : window.InkwellAssistant.start([data.id]),
     findSender: senderIdentity(data.sender).email ? () => {
       const filters = $('mail-filters').elements;
       filters.unread.checked = filters.starred.checked = false;
       filters.from.value = filters.to.value = '';
       select('mail', state.folder, { query: `from:${senderIdentity(data.sender).email}`, scope: 'all' });
     } : null,
+    createRule: senderIdentity(data.sender).email ? () => window.InkwellRules.open(state.folders, {
+      ...senderIdentity(data.sender), account: data.outlook_account,
+    }) : null,
     addContact: senderIdentity(data.sender).email ? async () => {
       const message = await invoke('message', { id: data.id });
       const sender = senderIdentity(message.sender);
@@ -905,7 +991,7 @@ function messageActions(data, row) {
     archive: connected ? outlook('archive') : data.local ? update('move', { folder: 'archive' }) : null,
     junk: connected ? outlook('junk') : null,
     delete: connected ? (data.in_trash ? async () => {
-      if (window.confirm('Permanently delete this email from Outlook? This cannot be undone.')) await outlook('permanently_delete', { confirmed: true })();
+      if (wholeThread || window.confirm('Permanently delete this email from Outlook? This cannot be undone.')) await outlook('permanently_delete', { confirmed: true })();
     } : outlook('trash')) : data.local && !data.in_trash ? update('move', { folder: 'trash' }) : null,
     move: (connected || data.local) ? destinations.map((folder) => ({ folder, label: folder.label, run: move(folder) })) : null,
     copy: connected ? destinations.map((folder) => ({ folder, label: folder.label, run: outlook('copy', { folder_id: remoteFolderId(folder.key) }) })) : null,

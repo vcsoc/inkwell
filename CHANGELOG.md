@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.2.2
+
+- Create an editable sender rule directly from a message menu.
+- Select entire grouped conversations, including collapsed and paginated replies, and show the full count before bulk actions.
+
 ## 0.2.1
 
 - Add an opt-in local Inkwell AI Assistant under Settings > Plugins. Verify or download Qwen3 4B, review selected newsletters, and monitor unsubscribe requests with private activity history and pause/stop controls.

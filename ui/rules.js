@@ -106,12 +106,24 @@ window.InkwellRules = (() => {
     window.InkwellTheme.revert();
     byId('appearance-panel').replaceChildren();
   };
-  function open(all) {
+  async function open(all, sender = null) {
     folders = all.filter(folder => folder.account && folder.key.startsWith('remote:'));
     fields.account.replaceChildren(...[...new Set(folders.map(folder => folder.account))].map(account => new Option(account, account)));
     showList(); list.replaceChildren();
     window.InkwellTheme.mount(byId('appearance-panel'));
-    dialog.showModal(); activate(tabs[0]); void manage('list');
+    dialog.showModal();
+    activate(sender ? byId('email-rules') : tabs[0]);
+    await manage('list');
+    if (sender && dialog.open && folders.length) {
+      edit(null);
+      fields.name.value = `From ${sender.name || sender.email}`.slice(0, fields.name.maxLength);
+      fields.field.value = 'sender';
+      fields.pattern.value = sender.email;
+      if (sender.account) fields.account.value = sender.account;
+      else if (fields.account.options.length > 1) fields.account.selectedIndex = -1;
+      destinations();
+      fields.name.select();
+    }
   }
   return { open };
 })();
