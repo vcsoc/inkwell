@@ -132,13 +132,28 @@ async fn save_draft(
     .map_err(|error| error.to_string())
 }
 mod local_translation;
+mod mail_rules;
 mod mail_sync;
+
+#[tauri::command]
+async fn manage_mail_rules(
+    command: String,
+    rule: Option<mail_rules::Rule>,
+) -> Result<Vec<mail_rules::Rule>, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let path = workspace_database().ok_or_else(|| StoreError::Missing.to_string())?;
+        mail_rules::manage(&path, &command, rule)
+    })
+    .await
+    .map_err(|_| "Could not start email rule manager.".to_string())?
+}
 mod outlook_calendar_write;
 mod outlook_mail_write;
 
 #[derive(Clone, Default, serde::Serialize)]
 struct InboxJob {
     running: bool,
+    rules_applied: usize,
     pages: usize,
     inserted: usize,
     total_inserted: usize,
@@ -240,12 +255,20 @@ fn launch_outlook_sync() -> std::io::Result<()> {
                     _ if request.is_some() => Err(StoreError::Missing.to_string()),
                     _ => Ok(None),
                 };
+                let delivery = match path.as_deref().filter(|p| p.is_file()) {
+                    Some(path) => mail_rules::deliver(path),
+                    None => Ok(0),
+                };
                 let Ok(mut slot) = INBOX_JOB.lock() else {
                     break;
                 };
                 let Some(job) = slot.as_mut() else {
                     break;
                 };
+                match delivery {
+                    Ok(count) => job.rules_applied = count,
+                    Err(reason) => job.errors.push(reason),
+                }
                 wait = match result {
                     Ok(Some(pass)) => {
                         job.accounts = pass.accounts;
@@ -663,6 +686,7 @@ fn main() {
             translate_draft,
             recent_sent_addresses,
             start_inbox_job,
+            manage_mail_rules,
             inbox_job_status,
             events,
             save_local_event,

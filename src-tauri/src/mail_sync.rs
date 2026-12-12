@@ -1631,6 +1631,7 @@ fn apply_page(
     }
     // Deleted rows can leave provider jobs keyed by the old SQLite ID; never reuse it.
     let mut last_id: i64 = tx.query_row("SELECT max(0,coalesce((SELECT max(id) FROM messages),0),coalesce((SELECT max(resource_id) FROM provider_jobs WHERE resource_type='mail'),0))", [], |r| r.get(0))?;
+    let before_insert = last_id;
     // Keep matching queued/in-flight/failed work and historical delete intents even
     // when the local row is gone. Match payload identity, not reusable resource IDs.
     let blocked = {
@@ -1720,6 +1721,9 @@ fn apply_page(
                 report.inserted += 1;
             }
         }
+    }
+    if last_id > before_insert && expected.folder.placement() == "inbox" {
+        crate::mail_rules::enqueue(&tx, &expected.account.email, before_insert + 1, last_id)?;
     }
     tx.commit()?;
     Ok(report)

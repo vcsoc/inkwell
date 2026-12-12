@@ -721,6 +721,12 @@ function messageActions(data, row) {
     replyAll: 'Full recipient headers are not available in this preview.',
     forward: () => composeFromMessage(data.id, 'forward'),
     editAsNew: () => composeFromMessage(data.id, 'new'),
+    findSender: senderIdentity(data.sender).email ? () => {
+      const filters = $('mail-filters').elements;
+      filters.unread.checked = filters.starred.checked = false;
+      filters.from.value = filters.to.value = '';
+      select('mail', state.folder, { query: `from:${senderIdentity(data.sender).email}`, scope: 'all' });
+    } : null,
     addContact: senderIdentity(data.sender).email ? async () => {
       const message = await invoke('message', { id: data.id });
       const sender = senderIdentity(message.sender);
@@ -739,8 +745,8 @@ function messageActions(data, row) {
     delete: connected ? (data.in_trash ? async () => {
       if (window.confirm('Permanently delete this email from Outlook? This cannot be undone.')) await outlook('permanently_delete', { confirmed: true })();
     } : outlook('trash')) : data.local && !data.in_trash ? update('move', { folder: 'trash' }) : null,
-    move: (connected || data.local) ? destinations.map((folder) => menuItem(folder.label, move(folder))) : null,
-    copy: connected ? destinations.map((folder) => menuItem(folder.label, outlook('copy', { folder_id: remoteFolderId(folder.key) }))) : null,
+    move: (connected || data.local) ? destinations.map((folder) => ({ folder, label: folder.label, run: move(folder) })) : null,
+    copy: connected ? destinations.map((folder) => ({ folder, label: folder.label, run: outlook('copy', { folder_id: remoteFolderId(folder.key) }) })) : null,
     moveAgain: lastMove && (connected || data.local) && destinations.some((folder) => folder.key === lastMove.key)
       ? { label: lastMove.label, run: move(lastMove) } : null,
     organize: [menuItem('Create event from email', async () => {
@@ -934,6 +940,7 @@ for (const button of $('sections').querySelectorAll('button')) {
   button.onclick = () => select(button.dataset.view);
 }
 $('refresh').onclick = () => { if (state.view !== 'theme') void refresh(); };
+$('email-rules').onclick = () => window.InkwellRules.open(state.folders);
 const syncButton = $('sync-inbox');
 const wordmark = $('wordmark-sync');
 const syncStatus = $('sync-status');
@@ -1030,7 +1037,7 @@ function setSyncBusy(busy) {
 function showInboxJob(job) {
   setSyncBusy(Boolean(job?.running));
   if (!job) { reportSync('Ready'); return; }
-  const counts = `${job.pages} pages scanned, ${job.inserted} messages added`;
+  const counts = `${job.pages} pages scanned, ${job.inserted} messages added` + (job.rules_applied ? `, ${job.rules_applied} rule actions applied` : '');
   const folder = job.folder_id ? state.folders.find((f) => f.key === `remote:${job.folder_id}`)?.label || 'selected folder' : null;
   const label = folder ? `Outlook folder (${folder})` : 'Outlook folders';
   reportSync(job.running ? `Syncing ${label}: ${counts}` : job.errors.length

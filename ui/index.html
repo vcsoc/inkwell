@@ -15,6 +15,7 @@
     <script src="mail-preview.js" defer></script>
     <link rel="stylesheet" href="mail-menus.css">
     <script src="mail-menus.js" defer></script>
+    <script src="rules.js" defer></script>
     <script src="app.js" defer></script>
   </head>
   <body>
@@ -52,6 +53,7 @@
           <button data-view="contacts" type="button" aria-pressed="false">Contacts</button>
           <button data-view="theme" type="button" aria-pressed="false">Theme Studio</button>
         </nav>
+        <button id="email-rules" type="button" title="Manage email rules">Email rules</button>
         <nav id="folders" aria-label="Mail folders"></nav>
         <nav id="unread-folders" aria-label="Unread folders"></nav>
     </aside>
@@ -72,6 +74,23 @@
       <span id="sync-status" role="status">Ready</span>
       <span id="operation-status" role="status"></span>
     </footer>
+    <dialog id="rules-dialog" aria-labelledby="rules-title">
+      <h2 id="rules-title">Email rules</h2>
+      <p class="metadata">Only new Outlook Inbox mail received after saving is checked during sync. The first matching enabled rule wins. Changes go to Outlook.</p>
+      <div id="rules-list"></div>
+      <form id="rule-form" hidden>
+        <label>Rule name<input name="name" required maxlength="80"></label>
+        <label>Mailbox<select name="account" required></select></label>
+        <label>Match<select name="field"><option value="sender">Sender</option><option value="subject">Subject</option><option value="recipient">Recipient</option><option value="body">Body</option></select></label>
+        <label>Contains<input name="pattern" required maxlength="256"></label>
+        <label>Action<select name="action"><option value="move">Move to folder</option><option value="archive">Archive</option><option value="read">Mark as read</option><option value="flag">Flag</option><option value="favorite">Favorite</option><option value="junk">Mark as junk</option></select></label>
+        <label>Destination<select name="destination" aria-label="Destination" required></select></label>
+        <label><input name="enabled" type="checkbox" checked> Enabled</label>
+        <div class="theme-actions"><button type="submit" class="primary">Save rule</button><button type="button" id="cancel-rule">Cancel</button></div>
+      </form>
+      <p id="rule-status" role="status"></p>
+      <div class="theme-actions"><button type="button" class="primary" id="new-rule">New rule</button><button type="button" id="close-rules">Close</button></div>
+    </dialog>
     <dialog id="event-dialog" aria-labelledby="event-title">
       <form id="event-form">
         <h2 id="event-title">New event</h2>

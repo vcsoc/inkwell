@@ -41,6 +41,44 @@
     return el;
   };
 
+  function destinationMenu(label, items) {
+    // Older callers supply provider paths without explicit folder records.
+    if (Array.isArray(items) && items.some((item) => !item?.folder && item?.label?.includes('/'))) {
+      items = items.map((item, index) => item?.label && !item.folder
+        ? { ...item, folder: { key: `path-${index}`, label: item.label } } : item);
+    }
+    return submenu(label, items, providerUnsupported);
+  }
+  const isFolderTree = (items) => items?.length && items.every((item) => item.folder);
+  function destinationTree(items) {
+    const byKey = new Map(items.map(({ folder }) => [folder.key, folder]));
+    const roots = new Map();
+    for (const item of items) {
+      const { folder } = item;
+      const account = folder.account || '';
+      const seen = new Set();
+      const parts = [];
+      // Local folders reference parents; provider labels can include the entire path.
+      for (let current = folder; current && !seen.has(current.key); current = byKey.get(current.parent)) {
+        if ((current.account || '') !== account) break;
+        seen.add(current.key);
+        const segments = current.label.split('/').map((part) => part.trim()).filter(Boolean);
+        parts.unshift(...(segments.length ? segments : [current.label]));
+        if (segments.length > 1 && account && !current.key.startsWith('local-')) break;
+      }
+      let siblings = roots;
+      let branch;
+      for (const label of parts) {
+        const key = JSON.stringify([account, label]);
+        if (!siblings.has(key)) siblings.set(key, { label, items: [], children: new Map() });
+        branch = siblings.get(key);
+        siblings = branch.children;
+      }
+      branch.items.push(item);
+    }
+    return roots;
+  }
+
   function properties(folder) {
     const dialog = node('dialog', null, 'mail-folder-properties');
     const heading = node('h2', 'Folder Properties');
@@ -119,7 +157,65 @@
       if (!count) return;
       panel.entries[(index + count) % count].el.focus();
     }
+    function showTree(panel, items, x, y) {
+      const { surface, opener } = panel;
+      surface.classList.add('mail-destination-tree');
+      surface.setAttribute('role', 'tree');
+      const roots = destinationTree(items);
+      function render() {
+        const rows = document.createDocumentFragment();
+        panel.entries = [];
+        function append(branches, parent, level) {
+          for (const branch of branches.values()) {
+            const { label, children } = branch;
+            const records = branch.items.length ? branch.items : [null];
+            for (const [index, record] of records.entries()) {
+              const el = button(null);
+              el.className = 'mail-menu-action';
+              el.tabIndex = -1;
+              el.setAttribute('role', 'treeitem');
+              el.setAttribute('aria-level', level);
+              el.style.paddingInlineStart = Math.min(level - 1, 7) * 14 + 'px';
+              const item = record ? { ...record, label } : { label };
+              const reason = record ? disabledReason(item) : '';
+              const entry = { el, item, reason, parent };
+              panel.entries.push(entry);
+              const toggle = node('span', null, 'mail-tree-toggle');
+              if (!index && children.size) {
+                entry.expanded = !!branch.open;
+                el.setAttribute('aria-expanded', entry.expanded);
+                toggle.append(svg('arrow'));
+                entry.toggle = () => {
+                  const position = panel.entries.indexOf(entry);
+                  branch.open = !branch.open;
+                  render();
+                  focusEntry(panel, position);
+                };
+              }
+              if (reason) {
+                el.setAttribute('aria-disabled', 'true');
+                el.setAttribute('aria-description', reason);
+              }
+              el.title = [record?.folder.account, record?.label || label, reason].filter(Boolean).join(': ');
+              el.append(toggle, node('span', label, 'mail-tree-label'));
+              el.onclick = (event) => {
+                if (entry.toggle && toggle.contains(event.target)) entry.toggle();
+                else void activate(panel, entry);
+              };
+              rows.append(el);
+              if (entry.expanded) append(children, entry, level + 1);
+            }
+          }
+        }
+        append(roots, null, 1);
+        surface.replaceChildren(rows);
+        place(panel, x, y, opener);
+      }
+      document.body.append(surface);
+      render();
+    }
     async function activate(panel, entry) {
+      if (entry.toggle && !entry.item.folder) return entry.toggle();
       if (entry.reason) return;
       if (entry.item.children?.length) {
         showChild(panel, entry, true);
@@ -134,6 +230,12 @@
       surface.setAttribute('aria-label', label);
       const panel = { surface, entries: [], opener };
       panels.push(panel);
+      surface.addEventListener('pointerleave', cancelHover);
+      surface.addEventListener('contextmenu', (event) => event.preventDefault());
+      if (opener && isFolderTree(groups[0])) {
+        showTree(panel, groups[0], x, y);
+        return panel;
+      }
       const explanation = node('div', null, 'mail-menu-explanation');
       const initialReason = groups.flat().map(disabledReason).find(Boolean) || '';
       const explain = (entry) => { explanation.textContent = entry.reason || initialReason; };
@@ -162,7 +264,7 @@
           if (item.checked) el.append(svg('check'));
           if (item.arrow) el.append(svg('arrow'));
           if (item.children?.length) {
-            el.setAttribute('aria-haspopup', 'menu');
+            el.setAttribute('aria-haspopup', isFolderTree(item.children) ? 'tree' : 'menu');
             el.setAttribute('aria-expanded', 'false');
           }
           if (entry.reason) {
@@ -202,8 +304,6 @@
         explanation.textContent = initialReason;
         surface.append(explanation);
       }
-      surface.addEventListener('pointerleave', cancelHover);
-      surface.addEventListener('contextmenu', (event) => event.preventDefault());
       document.body.append(surface);
       place(panel, x, y, opener);
       return panel;
@@ -230,10 +330,14 @@
         case 'End': focusEntry(panel, panel.entries.length - 1); break;
         case 'ArrowRight':
           if (shortcutRow) focusEntry(panel, (index + 1) % quickCount);
+          else if (active?.expanded) focusEntry(panel, index + 1);
+          else if (active?.toggle) active.toggle();
           else if (active?.item.children?.length) showChild(panel, active, true);
           break;
         case 'ArrowLeft':
           if (shortcutRow) focusEntry(panel, (index + quickCount - 1) % quickCount);
+          else if (active?.expanded) active.toggle();
+          else if (active?.parent) active.parent.el.focus();
           else if (depth) previous();
           break;
         case 'Enter': case ' ': if (active) void activate(panel, active); break;
@@ -289,7 +393,7 @@
         return [
           [action('Open in New Tab', a.openTab), action('Open in New Window', a.openWindow, 'Separate Inkwell windows are not available.'), action('Search Messages...', a.search)],
           [action('New Subfolder...', a.newSubfolder, providerUnsupported), action('Delete', a.delete, providerUnsupported), action('Rename', a.rename, providerUnsupported)],
-          [submenu('Move To', a.move, providerUnsupported), submenu('Copy To', a.copy, providerUnsupported)],
+          [destinationMenu('Move To', a.move), destinationMenu('Copy To', a.copy)],
           [action('Compact Folder', a.compact, 'Inkwell does not compact provider folders.'), action('Mark Folder Read', a.markRead, providerUnsupported)],
           [action('Favorite Folder', () => toggleFavorite(folder.key), undefined, { checked: isFavorite(folder.key) }), action('Properties', () => properties(folder))],
         ];
@@ -310,9 +414,9 @@
           [submenu('Open', [action('Open Message', a.open), action('Open in New Tab', a.openTab), action('Open in New Window', a.openWindow, 'Separate Inkwell windows are not available.')]),
             submenu('Reply', [action('Reply to Sender', a.reply), action('Reply All', a.replyAll, 'The original recipient list is not available.')]),
             submenu('Forward and Redirect', [action('Forward', a.forward), action('Redirect', a.redirect, 'Inkwell cannot redirect mail through the provider.')]),
-            action('Edit As New Message', a.editAsNew), action('Add to contacts', a.addContact, 'No valid sender address is available.')],
+            action('Edit As New Message', a.editAsNew), action('Find all from sender', a.findSender, 'No valid sender address is available.'), action('Add to contacts', a.addContact, 'No valid sender address is available.')],
           [action(again?.label ? `Move to "${again.label}" Again` : 'Move to Last Folder Again', again?.run || a.moveAgain, 'No previous move destination is available for this message.'),
-            submenu('Move To', a.move, providerUnsupported), submenu('Copy To', a.copy, providerUnsupported), submenu('Tag', a.tag, providerUnsupported),
+            destinationMenu('Move To', a.move), destinationMenu('Copy To', a.copy), submenu('Tag', a.tag, providerUnsupported),
             submenu('Mark', mark), submenu('Organize', a.organize, 'No organization actions are available.')],
           [action('Save As...', a.saveAs), action('Print...', a.print)],
         ];

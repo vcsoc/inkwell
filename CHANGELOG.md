@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.2.0-alpha.23
+
+- Expand Move To and Copy To destinations as folder trees. Find all from sender searches cached mail by exact address across folders.
+- Add Email rules to automate new Outlook Inbox mail during sync, with per-mailbox conditions, provider actions, and pending and failed status.
+
 ## 0.2.0-alpha.22
 
 - Ctrl-click to toggle messages or Shift-click to select a range. Archive, delete, flag, mark read/unread, or mark Outlook messages as junk using the selection bar or right-click menu.

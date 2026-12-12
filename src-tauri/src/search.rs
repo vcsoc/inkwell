@@ -16,7 +16,16 @@ fn key(value: &str) -> String {
 }
 
 pub(crate) fn append(query: &str, sql: &mut String, bindings: &mut Vec<Value>) {
-    let query: String = query.trim().chars().take(200).collect();
+    let query = query.trim();
+    if let Some((prefix, address)) = query.split_once(':')
+        && prefix.eq_ignore_ascii_case("from")
+        && address.contains('@')
+    {
+        sql.push_str(" AND lower(trim(CASE WHEN instr(sender,'<')>0 AND substr(trim(sender),-1)='>' THEN rtrim(substr(trim(sender),instr(trim(sender),'<')+1),'>') ELSE sender END))=lower(?)");
+        bindings.push(address.trim().to_owned().into());
+        return;
+    }
+    let query: String = query.chars().take(200).collect();
     if query.is_empty() {
         return;
     }

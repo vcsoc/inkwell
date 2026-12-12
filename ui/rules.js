@@ -1,0 +1,93 @@
+'use strict';
+window.InkwellRules = (() => {
+  const byId = id => document.getElementById(id);
+  const dialog = byId('rules-dialog'), form = byId('rule-form'), fields = form.elements;
+  const list = byId('rules-list'), status = byId('rule-status'), create = byId('new-rule');
+  let folders = [], editing = null, busy = false;
+  function action(label, callback) {
+    const el = document.createElement('button');
+    el.type = 'button'; el.textContent = label; el.onclick = callback;
+    return el;
+  }
+  function destinations(selected) {
+    const move = fields.action.value === 'move';
+    fields.destination.disabled = !move;
+    fields.destination.parentElement.hidden = !move;
+    fields.destination.replaceChildren(new Option('Choose a folder', ''));
+    for (const folder of folders) {
+      if (folder.account === fields.account.value && !['inbox', 'drafts', 'outbox'].includes(folder.role)) {
+        fields.destination.add(new Option(folder.label, folder.key.slice(7)));
+      }
+    }
+    if (selected) fields.destination.value = String(selected);
+  }
+  function showList() {
+    form.hidden = true; list.hidden = false; create.hidden = false;
+    editing = null; status.textContent = '';
+  }
+  function edit(rule) {
+    editing = rule;
+    form.reset(); form.hidden = false; list.hidden = create.hidden = true;
+    status.textContent = '';
+    if (rule) {
+      for (const key of ['name', 'account', 'field', 'action']) fields[key].value = rule[key];
+      fields.pattern.value = rule.contains;
+      fields.enabled.checked = rule.enabled;
+    }
+    destinations(rule?.destination);
+    fields.name.focus();
+  }
+  function render(rules) {
+    showList(); list.replaceChildren();
+    if (!rules.length) list.textContent = 'No email rules yet.';
+    for (const rule of rules) {
+      const row = document.createElement('article'); row.className = 'record';
+      const title = document.createElement('strong'); title.textContent = rule.name;
+      const info = document.createElement('p');
+      const target = folders.find(folder => folder.key === `remote:${rule.destination}`);
+      info.textContent = `${rule.account} · ${rule.field} contains “${rule.contains}” → ${rule.action}${rule.destination ? ' ' + (target?.label || '(folder unavailable)') : ''}`;
+      const controls = document.createElement('div'); controls.className = 'theme-actions';
+      controls.append(action(rule.enabled ? 'Disable' : 'Enable', () => manage('save', { ...rule, enabled: !rule.enabled })),
+        action('Edit', () => edit(rule)), action('Delete', () => {
+          if (window.confirm(`Delete “${rule.name}” and cancel pending actions?`)) void manage('delete', rule);
+        }));
+      row.append(title, info, controls);
+      if (rule.pending || rule.failed) {
+        const note = document.createElement('p');
+        note.textContent = `${rule.pending} pending · ${rule.failed} failed. ${rule.last_error || ''}`;
+        row.append(note);
+      }
+      list.append(row);
+    }
+    if (!folders.length) status.textContent = 'No connected Outlook folders found.';
+  }
+  async function manage(command, rule = null) {
+    if (busy) return;
+    busy = true; dialog.setAttribute('aria-busy', 'true');
+    list.inert = form.inert = true; create.disabled = true;
+    try { render(await window.__TAURI__.core.invoke('manage_mail_rules', { command, rule })); }
+    catch (error) { status.textContent = String(error); }
+    finally {
+      busy = false; dialog.removeAttribute('aria-busy');
+      list.inert = form.inert = false; create.disabled = !folders.length;
+    }
+  }
+  fields.account.onchange = fields.action.onchange = () => destinations();
+  form.onsubmit = event => {
+    event.preventDefault();
+    void manage('save', { id: editing?.id ?? null, revision: editing?.revision ?? 0,
+      name: fields.name.value, account: fields.account.value, field: fields.field.value,
+      contains: fields.pattern.value, action: fields.action.value, enabled: fields.enabled.checked,
+      destination: fields.action.value === 'move' ? Number(fields.destination.value) : null });
+  };
+  create.onclick = () => edit(null);
+  byId('cancel-rule').onclick = showList;
+  byId('close-rules').onclick = () => { if (!busy) dialog.close(); };
+  dialog.oncancel = event => { if (busy) event.preventDefault(); };
+  function open(all) {
+    folders = all.filter(folder => folder.account && folder.key.startsWith('remote:'));
+    fields.account.replaceChildren(...[...new Set(folders.map(folder => folder.account))].map(account => new Option(account, account)));
+    showList(); list.replaceChildren(); dialog.showModal(); void manage('list');
+  }
+  return { open };
+})();

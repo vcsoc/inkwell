@@ -266,6 +266,20 @@ fn reads_bookmarked_folders_and_existing_wal_without_mutating_the_store() {
     assert_eq!(db.messages("drafts", "", 0).unwrap().rows[0].id, 4);
     assert_eq!(db.messages("archive", "%", 0).unwrap().rows[0].id, 1);
     assert_eq!(db.message(1).unwrap().body, "<script>literal text</script>");
+    writer
+        .execute_batch(
+            "UPDATE messages SET sender='Example <Sender@example.test>' WHERE id=1;
+        UPDATE messages SET sender='sender@example.test' WHERE id=5;
+        UPDATE messages SET recipient='sender@example.test' WHERE id=4;",
+        )
+        .unwrap();
+    let from = db
+        .scoped_messages("inbox", "from:sender@example.test", 0, "all")
+        .unwrap();
+    assert_eq!(
+        from.rows.iter().map(|row| row.id).collect::<Vec<_>>(),
+        vec![5, 1]
+    );
     assert!(
         db.messages("archive' OR 1=1 --", "", 0)
             .unwrap()

@@ -34,7 +34,7 @@
   overflow-wrap: anywhere;
 }
 .mail-context-menu .mail-menu-shortcuts .mail-menu-action { justify-content: center; min-height: 25px; padding: 2px; }
-.mail-context-menu .mail-menu-action:is(:hover, :focus-visible, [aria-expanded='true']) {
+.mail-context-menu .mail-menu-action:is(:hover, :focus-visible, [aria-haspopup][aria-expanded='true']) {
   background: var(--accent);
   color: var(--accent-foreground);
 }
@@ -50,6 +50,12 @@
   stroke-linecap: round;
   stroke-linejoin: round;
 }
+.mail-destination-tree { width: min(260px, calc(100vw - 10px)); scrollbar-gutter: stable; }
+.mail-destination-tree .mail-menu-action { width: 100%; justify-content: start; gap: 2px; }
+.mail-tree-label { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.mail-tree-toggle { flex: 0 0 24px; display: grid; place-items: center; height: 22px; }
+.mail-destination-tree [aria-expanded='true'] .mail-tree-toggle svg { transform: rotate(90deg); }
+.mail-destination-tree [aria-expanded] .mail-tree-toggle:hover { background: color-mix(in srgb, currentColor 15%, transparent); border-radius: 3px; cursor: pointer; }
 .mail-menu-explanation {
   max-inline-size: 190px;
   min-height: 3.35em;

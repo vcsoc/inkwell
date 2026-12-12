@@ -37,11 +37,15 @@ const { app } = require('../src-tauri/tauri.conf.json');
             { key: 'remote:8', label: 'Inbox', account: 'work@example.test', role: 'inbox', unread: 5486 },
             { key: 'remote:92', label: 'Projects/Receipts', account: 'other@example.test' },
           ];
+          case 'manage_mail_rules':
+            if (args.command === 'save') f.rules = [{ ...args.rule, id: 1, revision: 1 }];
+            if (args.command === 'delete') f.rules = [];
+            return f.rules || [];
           case 'messages': {
             f.messages.push(args);
             if (!f.paginate) return { rows: [], more: false };
             const count = args.offset ? 3 : 50;
-            return { rows: Array.from({ length: count }, (_, i) => ({ id: 1 + args.offset + i, outlook_account: 'work@example.test', sender: 'Fixture', subject: `Message ${1 + args.offset + i}`, date: '2026-01-01' })), more: !args.offset };
+            return { rows: Array.from({ length: count }, (_, i) => ({ id: 1 + args.offset + i, outlook_account: 'work@example.test', sender: 'Fixture <sender@example.test>', subject: `Message ${1 + args.offset + i}`, date: '2026-01-01' })), more: !args.offset };
           }
           case 'cached_folder_placements': return args.id === 371 ? [['local-92', 'Notes', 9]] : [];
           case 'message': return { subject: `Message ${args.id}`, sender: 'Fixture', recipient: 'test', body: 'Sample' };
@@ -204,6 +208,25 @@ const { app } = require('../src-tauri/tauri.conf.json');
     await bulk.getByRole('button', { name: 'Delete' }).click();
     await bulk.waitFor({ state: 'hidden' });
     assert.deepEqual(await page.evaluate(() => window.fixture.bulk), { action: 'trash', ids: [2, 3, 4, 5] });
+    await rows.nth(0).click({ button: 'right' });
+    await page.getByRole('menuitem', { name: 'Find all from sender' }).click();
+    await page.waitForFunction(() => window.fixture.messages.at(-1).search === 'from:sender@example.test' && window.fixture.messages.at(-1).scope === 'all');
+    await button('Email rules').click();
+    await button('New rule').click();
+    await page.getByLabel('Rule name').fill('Receipts');
+    await page.getByLabel('Contains', { exact: true }).fill('Invoice');
+    await page.getByLabel('Destination', { exact: true }).selectOption('371');
+    await button('Save rule').click();
+    await button('Disable').click();
+    await button('Enable').waitFor();
+    await button('Edit').click();
+    await page.getByLabel('Rule name').fill('Edited rule');
+    await button('Save rule').click();
+    await page.getByText('Edited rule', { exact: true }).waitFor();
+    page.once('dialog', dialog => dialog.accept());
+    await button('Delete').click();
+    await page.getByText('No email rules yet.').waitFor();
+    await button('Close').click();
     assert.deepEqual(errors, []);
     console.log('Sidebar and toolbar passed: nested IDs, disclosures, icon rail, sort/reset, Outlook sync and failures.');
   } finally {

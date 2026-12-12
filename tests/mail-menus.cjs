@@ -32,9 +32,20 @@ const { app } = require('../src-tauri/tauri.conf.json');
         menus.bindFolder(document.querySelector('#folder'), folder, {
           openTab: () => calls.push('tab'), search: () => calls.push('search'),
           rename: 'The account has not granted folder write authorization.',
+          move: ['Inbox', 'Inbox/Saved'].map((label) => ({
+            folder: { key: label, label, account: folder.account }, label, run: () => calls.push('move:' + label),
+          })),
         });
         menus.bindMessage(document.querySelector('#message'), { unread: true }, {
           reply: () => calls.push('reply'),
+          copy: [
+            { key: 'q1', label: 'Work/Reports/2026/Q1' },
+            { key: 'work', label: 'Work' },
+            { key: 'local-child', label: 'Research/Contracts', parent: 'local-root', account: 'Local folders' },
+            { key: 'local-root', label: 'Projects', account: 'Local folders' },
+            { key: 'deep', label: Array.from({ length: 14 }, (_, i) => 'Level ' + i).join('/') + '/' + 'Long'.repeat(40) },
+            ...Array.from({ length: 35 }, (_, i) => ({ key: String(i), label: 'Other ' + i })),
+          ].map((folder) => ({ folder, label: folder.label, run: () => calls.push('copy:' + folder.key) })),
           move: [{ label: 'Receipts', run: () => calls.push('receipts') }],
           markRead: () => calls.push('read'),
         });
@@ -101,8 +112,65 @@ const { app } = require('../src-tauri/tauri.conf.json');
     await message.press('Shift+F10');
     await folder.click();
     await messages.waitFor({ state: 'hidden' });
+    const tree = page.getByRole('tree', { name: 'Copy To' });
+    const row = (name) => tree.getByRole('treeitem', { name, exact: true });
+    const openTree = async () => {
+      await message.press('Shift+F10');
+      await item(messages, 'Copy To').press('ArrowRight');
+      await tree.waitFor();
+    };
+    await openTree();
+    assert.equal(await row('Reports').count(), 0);
+    await row('Work').locator('.mail-tree-toggle').click();
+    assert.equal(await row('Work').getAttribute('aria-expanded'), 'true');
+    await row('Reports').click();
+    await row('2026').press('ArrowRight');
+    await page.keyboard.press('ArrowRight');
+    assert.equal(await row('Q1').getAttribute('aria-level'), '4');
+    assert(await row('Q1').evaluate((el) => document.activeElement === el));
+    await page.keyboard.press('ArrowLeft');
+    await page.keyboard.press('ArrowLeft');
+    assert.equal(await row('Q1').count(), 0);
+    await page.keyboard.press('ArrowRight');
+    await page.keyboard.press('ArrowDown');
+    await page.keyboard.press('Enter');
+    await openTree();
+    await row('Work').locator('.mail-tree-toggle').click();
+    await row('Work').click();
+    await openTree();
+    await page.keyboard.press('End');
+    assert(await tree.evaluate((el) => el.scrollTop > 0 && el.scrollWidth === el.clientWidth && el.getBoundingClientRect().bottom <= innerHeight - 5));
+    await page.keyboard.press('Home');
+    await page.keyboard.press('ArrowDown');
+    await page.keyboard.press('ArrowRight');
+    await row('Research').click();
+    assert.equal(await row('Contracts').getAttribute('aria-level'), '3');
+    await row('Contracts').click();
+    assert.deepEqual(await page.evaluate(() => calls.slice(2)), ['copy:q1', 'copy:work', 'copy:local-child']);
+    await message.click({ button: 'right' });
+    await item(messages, 'Copy To').hover();
+    await row('Level 0').click();
+    await row('Level 1').focus();
+    for (let level = 1; level < 14; level++) {
+      await page.keyboard.press('ArrowRight');
+      await page.keyboard.press('ArrowRight');
+    }
+    const leaf = row('Long'.repeat(40));
+    assert(await leaf.evaluate((el) => document.activeElement === el && el.getAttribute('aria-level') === '15'));
+    assert(await tree.evaluate((el) => {
+      const rect = el.getBoundingClientRect();
+      const focused = document.activeElement.getBoundingClientRect();
+      return el.scrollWidth === el.clientWidth && focused.top >= rect.top && focused.bottom <= rect.bottom;
+    }));
+    await page.keyboard.press('Space');
+    assert.equal(await page.evaluate(() => calls.at(-1)), 'copy:deep');
+    await folder.press('Shift+F10');
+    await item(folders, 'Move To').press('ArrowRight');
+    await page.keyboard.press('ArrowRight');
+    await page.getByRole('treeitem', { name: 'Saved' }).click();
+    assert.equal(await page.evaluate(() => calls.at(-1)), 'move:Inbox/Saved');
     assert.deepEqual(errors, []);
-    console.log('Folder and message menu browser checks passed.');
+    console.log('PASS: folder and message menus, legacy submenus, Move To and Copy To trees, parent and leaf selection, pointer and keyboard disclosure, 15-level focus and viewport scrolling.');
   } finally {
     await browser?.close();
     await new Promise((resolve) => server.close(resolve));
