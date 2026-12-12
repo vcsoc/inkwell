@@ -145,14 +145,30 @@ async fn save_draft(
 mod assistant;
 mod assistant_browser;
 mod assistant_categories;
+mod laya;
 
 #[tauri::command]
-async fn assistant_categories(command: String) -> Result<assistant_categories::Snapshot, String> {
+async fn classification_settings(
+    command: String,
+    input: Option<assistant_categories::Config>,
+) -> Result<assistant_categories::Config, String> {
+    tauri::async_runtime::spawn_blocking(move || assistant_categories::configure(&command, input))
+        .await
+        .map_err(|_| "Could not open classification settings.".to_string())?
+}
+
+#[tauri::command]
+async fn assistant_categories(
+    command: String,
+    webview: tauri::Webview,
+    progress: Option<tauri::ipc::JavaScriptChannelId>,
+) -> Result<assistant_categories::Snapshot, String> {
+    let stream = progress.map(|id| id.channel_on(webview));
     tauri::async_runtime::spawn_blocking(move || {
         if command == "start" && !assistant::enabled()? {
             return Err("Enable Inkwell AI Assistant first.".into());
         }
-        assistant_categories::control(&command)
+        assistant_categories::control(&command, stream)
     })
     .await
     .map_err(|_| "Inbox analysis worker stopped.".to_string())?
@@ -169,7 +185,7 @@ async fn assistant_control(
 ) -> Result<assistant::Snapshot, String> {
     tauri::async_runtime::spawn_blocking(move || {
         if command == "disable" || command == "start" {
-            let _ = assistant_categories::control("stop");
+            let _ = assistant_categories::control("stop", None);
         }
         assistant::control(&command, ids.unwrap_or_default(), job)
     })
@@ -747,6 +763,7 @@ fn main() {
             manage_mail_rules,
             assistant_control,
             assistant_categories,
+            classification_settings,
             inbox_job_status,
             events,
             save_local_event,

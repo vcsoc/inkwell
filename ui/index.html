@@ -82,6 +82,8 @@
           </div>
           <section id="analysis-panel">
             <div class="theme-actions"><button type="button" id="analyze-mail">Analyze inbox</button><span id="analysis-status" role="status"></span></div>
+            <progress id="analysis-progress" aria-label="Inbox analysis progress" hidden></progress>
+            <p id="analysis-stage" class="metadata" hidden></p>
             <p class="metadata">Private, on-device suggestions. Categories do not move mail or mark it read.</p>
           </section>
           <section id="model-panel" hidden>
@@ -89,6 +91,17 @@
         <p>Group your inbox and review newsletter unsubscribe options with a local model. Activation verifies or downloads Qwen3 4B (2.5 GB). Your mail is not sent to an AI service.</p>
         <button id="assistant-enable" type="button">Enable assistant</button>
         <p id="assistant-status" role="status"></p>
+        <form id="classification-settings">
+          <h3>Inbox classification</h3>
+          <label>Classification model<select id="classification-engine"><option value="qwen">Qwen3 4B</option><option value="laya">Laya · English encoder</option></select></label>
+          <p class="metadata" id="engine-description"></p>
+          <label>System prompt<textarea id="classification-prompt" rows="4" required maxlength="1000"></textarea></label>
+          <h3>Group conditions</h3>
+          <div id="classification-conditions"></div>
+          <p class="metadata">Saving changes clears previous suggestions. Run Analyze inbox again to apply them. This does not affect unsubscribe instructions.</p>
+          <div class="theme-actions"><button class="primary" type="submit">Save settings</button><button type="button" id="classification-reset">Reset to defaults</button></div>
+          <p role="status" id="classification-feedback"></p>
+        </form>
         <p class="metadata">Only run this on trusted newsletters. Visiting unsubscribe links can confirm your address to a sender. The browser searches linked pages without cookies or scripts.</p>
           </section>
           <section id="activity-panel" hidden>

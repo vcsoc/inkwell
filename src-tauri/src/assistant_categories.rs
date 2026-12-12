@@ -1,9 +1,97 @@
 //! Local, advisory Inbox labels. Never modify messages or provider jobs.
-use crate::assistant_model::{BATCH, CATEGORIES, classify};
+use crate::assistant_model::{CATEGORIES, classify};
 use inkwell_tauri::workspace_database;
 use rusqlite::functions::FunctionFlags;
 use rusqlite::{Connection, OpenFlags, TransactionBehavior, params};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct Config {
+    pub engine: String,
+    pub prompt: String,
+    pub conditions: [String; 5],
+}
+impl Default for Config {
+    fn default() -> Self {
+        Self {
+            engine: "qwen".into(),
+            prompt: "Classify each email independently. Choose the best match. Do not treat marketing deadlines as urgent.".into(),
+            conditions: ["Genuine time-sensitive action or a deadline.", "Genuine job, business or collaboration proposals.", "Marketing, promotions or sales.", "Phishing, scams or spam.", "Routine notices, receipts, personal mail or unclear."].map(String::from),
+        }
+    }
+}
+impl Config {
+    fn validate(&self) -> Result<(), String> {
+        if !matches!(self.engine.as_str(), "qwen" | "laya")
+            || self.prompt.len() > 1000
+            || self.conditions.iter().any(|s| s.len() > 400)
+            || self
+                .conditions
+                .iter()
+                .chain([&self.prompt])
+                .any(|s| s.trim().is_empty() || s.contains("<|") || s.contains("|>"))
+        {
+            return Err("Enter a system prompt and five nonempty conditions without model control tokens. Limit the prompt to 1000 bytes and each condition to 400 bytes.".into());
+        }
+        Ok(())
+    }
+}
+fn config(db: &Connection) -> Result<Config, String> {
+    if !db
+        .table_exists(None, "native_classification_config")
+        .map_err(|_| STORAGE)?
+    {
+        return Ok(Config::default());
+    }
+    let json: String = db
+        .query_row(
+            "SELECT value FROM native_classification_config WHERE id=1",
+            [],
+            |r| r.get(0),
+        )
+        .map_err(|_| STORAGE)?;
+    let settings: Config = serde_json::from_str(&json).map_err(|_| STORAGE)?;
+    settings.validate()?;
+    Ok(settings)
+}
+
+pub fn configure(command: &str, input: Option<Config>) -> Result<Config, String> {
+    let path = workspace_database().ok_or(STORAGE)?;
+    if command == "get" {
+        return config(&open(&path, false).map_err(|_| STORAGE)?);
+    }
+    let settings = match command {
+        "reset" => Config::default(),
+        "save" => input.ok_or("Missing classification settings.")?,
+        _ => return Err("Unknown classification setting.".into()),
+    };
+    settings.validate()?;
+    let worker = WORKER.lock().map_err(|_| STORAGE)?;
+    if worker.cancel.is_some() {
+        return Err("Stop the current analysis before changing its settings.".into());
+    }
+    let mut db = open(&path, true).map_err(|_| STORAGE)?;
+    let tx = db
+        .transaction_with_behavior(TransactionBehavior::Immediate)
+        .map_err(|_| STORAGE)?;
+    if config(&tx)? != settings {
+        tx.execute_batch("CREATE TABLE IF NOT EXISTS native_classification_config(id INTEGER PRIMARY KEY,value TEXT NOT NULL); DELETE FROM native_assistant_categories;").map_err(|_|STORAGE)?;
+        tx.execute(
+            "INSERT OR REPLACE INTO native_classification_config VALUES(1,?)",
+            [serde_json::to_string(&settings).map_err(|_| STORAGE)?],
+        )
+        .map_err(|_| STORAGE)?;
+    }
+    tx.commit().map_err(|_| STORAGE)?;
+    Ok(settings)
+}
+
+pub type Stream = tauri::ipc::Channel<serde_json::Value>;
+fn publish(stream: &Option<Stream>, payload: serde_json::Value) {
+    if let Some(channel) = stream {
+        let _ = channel.send(payload);
+    }
+}
 use sha2::{Digest, Sha256};
 use std::{
     path::Path,
@@ -139,6 +227,10 @@ fn snapshot(db: &Connection, running: bool, error: Option<String>) -> rusqlite::
 
 struct Mail {
     id: i64,
+    date: String,
+    unread: bool,
+    local: bool,
+    outlook_account: Option<String>,
     identity: Vec<u8>,
     sender: String,
     subject: String,
@@ -146,16 +238,20 @@ struct Mail {
 }
 fn pending(db: &Connection) -> rusqlite::Result<Vec<Mail>> {
     db.prepare(&format!(
-        "SELECT m.id,{IDENTITY},m.sender,m.subject,substr(coalesce(m.body,''),1,1200)
+        "SELECT m.id,{IDENTITY},m.sender,m.subject,substr(coalesce(m.body,''),1,1200),m.date,m.unread,
+         m.account_id IS NULL AND m.remote_key IS NULL AND m.remote_folder_id IS NULL AND m.local_destination_id IS NULL,
+         CASE WHEN m.remote_key LIKE m.account_id||':graph:%' THEN (SELECT email FROM accounts WHERE id=m.account_id) END
         FROM messages m WHERE m.folder='inbox' AND NOT EXISTS
         (SELECT 1 FROM native_assistant_categories c WHERE c.message_id=m.id AND c.identity={IDENTITY})
         ORDER BY m.date DESC,m.id DESC LIMIT ?"))?
-    .query_map([BATCH as i64], |r| Ok(Mail {
+    .query_map([128_i64], |r| Ok(Mail {
             id: r.get(0)?, identity: r.get(1)?, sender: r.get(2)?, subject: r.get(3)?, excerpt: r.get(4)?,
+            date:r.get(5)?, unread:r.get(6)?, local:r.get(7)?,outlook_account:r.get(8)?,
     }))?.collect()
 }
 
-fn save(db: &mut Connection, batch: &[Mail], labels: &[usize]) -> rusqlite::Result<()> {
+fn save(db: &mut Connection, batch: &[Mail], labels: &[usize]) -> rusqlite::Result<Vec<i64>> {
+    let mut saved = vec![];
     // No DB lock during inference. Recheck identity and placement atomically.
     let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
     check_schema(&tx)?;
@@ -164,30 +260,76 @@ fn save(db: &mut Connection, batch: &[Mail], labels: &[usize]) -> rusqlite::Resu
         SELECT m.id,?2,?3 FROM messages m WHERE m.id=?1 AND m.folder='inbox' AND {IDENTITY}=?2"
     );
     for (mail, label) in batch.iter().zip(labels) {
-        tx.execute(&sql, params![mail.id, mail.identity, *label as i64])?;
+        if tx.execute(&sql, params![mail.id, mail.identity, *label as i64])? == 1 {
+            saved.push(mail.id);
+        }
     }
-    tx.commit()
+    tx.commit()?;
+    Ok(saved)
 }
 
-fn run(mut db: Connection, cancel: &AtomicBool) -> Result<(), String> {
+fn run(mut db: Connection, cancel: &AtomicBool, stream: &Option<Stream>) -> Result<(), String> {
+    let settings = config(&db)?;
+    let stage = |label: &str| publish(stream, serde_json::json!({"stage":label}));
+    if settings.engine == "laya" {
+        crate::laya::setup(cancel, |message| stage(&message))?;
+    } else {
+        crate::assistant_model::setup(cancel, |message| stage(&message))?;
+    }
     while !cancel.load(Ordering::Acquire) {
         let batch = pending(&db).map_err(|_| STORAGE)?;
         if batch.is_empty() {
             break;
         }
-        let inputs: Vec<_> = batch
-            .iter()
-            .map(|m| (m.sender.as_str(), m.subject.as_str(), m.excerpt.as_str()))
-            .collect();
-        let labels = classify(&inputs, cancel)?;
-        if !cancel.load(Ordering::Acquire) {
-            save(&mut db, &batch, &labels).map_err(|_| STORAGE)?;
+        for mail in batch {
+            if cancel.load(Ordering::Acquire) {
+                return Ok(());
+            }
+            stage(if settings.engine == "laya" {
+                "Classifying with Laya"
+            } else {
+                "Classifying with Qwen"
+            });
+            let inputs = [(
+                mail.sender.as_str(),
+                mail.subject.as_str(),
+                mail.excerpt.as_str(),
+            )];
+            let labels = if settings.engine == "laya" {
+                crate::laya::classify(&inputs, &settings.prompt, &settings.conditions, cancel)?
+            } else {
+                classify(&inputs, &settings.prompt, &settings.conditions, cancel)?
+            };
+            if labels.len() != 1 || labels[0] >= CATEGORIES.len() {
+                return Err("Invalid classification response.".into());
+            }
+            if cancel.load(Ordering::Acquire) {
+                return Ok(());
+            }
+            if !save(&mut db, std::slice::from_ref(&mail), &labels)
+                .map_err(|_| STORAGE)?
+                .is_empty()
+            {
+                let row = Row {
+                    id: mail.id,
+                    subject: mail.subject,
+                    sender: mail.sender,
+                    date: mail.date,
+                    unread: mail.unread,
+                    local: mail.local,
+                    outlook_account: mail.outlook_account,
+                };
+                publish(
+                    stream,
+                    serde_json::json!({"row":row,"group":CATEGORIES[labels[0]]}),
+                );
+            }
         }
     }
     Ok(())
 }
 
-pub fn control(command: &str) -> Result<Snapshot, String> {
+pub fn control(command: &str, stream: Option<Stream>) -> Result<Snapshot, String> {
     if !matches!(command, "start" | "stop" | "status") {
         return Err("Unknown classification command.".into());
     }
@@ -210,14 +352,19 @@ pub fn control(command: &str) -> Result<Snapshot, String> {
             thread::Builder::new()
                 .name("inbox-classifier".into())
                 .spawn(move || {
-                    let outcome =
-                        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run(db, &token)))
-                            .unwrap_or_else(|_| Err("Inbox classifier interrupted.".into()));
+                    let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                        run(db, &token, &stream)
+                    }))
+                    .unwrap_or_else(|_| Err("Inbox classifier interrupted.".into()));
                     if let Ok(mut worker) = WORKER.lock()
                         && !token.load(Ordering::Acquire)
                     {
                         worker.cancel = None;
                         worker.error = outcome.err();
+                        publish(
+                            &stream,
+                            serde_json::json!({"finished":true,"error":worker.error}),
+                        );
                     }
                 })
                 .map_err(|_| "Could not start the Inbox classifier.")?;

@@ -25,6 +25,7 @@ window.InkwellAssistant = (() => {
   }
   function leave() {
     clearTimeout(analysisTimer);
+    clearInterval(clock);
     analysisTicket++;
     get('rows').hidden = false;
   }
@@ -33,6 +34,7 @@ window.InkwellAssistant = (() => {
     switchPanel('mail');
     void control('status');
     void analyze('status');
+    void settings('get');
   }
   function drawGroups(groups) {
     const parent = get('rows');
@@ -70,21 +72,97 @@ window.InkwellAssistant = (() => {
       if (!rows.length) list.textContent = 'No messages in this group yet.';
     }
   }
+  const config = get('classification-settings');
+  const engine = get('classification-engine');
+  const promptField = get('classification-prompt');
+  const conditionFields = Object.entries(shades).map(([name, color]) => {
+    const label = document.createElement('label');
+    label.textContent = name;
+    label.style.setProperty('--category', color);
+    const field = document.createElement('textarea');
+    field.rows = 2; field.maxLength = 400; field.required = true;
+    label.append(field); get('classification-conditions').append(label);
+    return field;
+  });
+  engine.onchange = () => {
+    get('engine-description').textContent = engine.value === 'laya'
+      ? 'Single-pass English classification. First analysis sets up a private CPU runtime and downloads the encoder. Qwen still handles unsubscribe requests.'
+      : 'Local Qwen3 4B. Best for custom instructions and multilingual mail; each decision can take several seconds.';
+  };
+  async function settings(command) {
+    const feedback = get('classification-feedback');
+    const input = { engine: engine.value, prompt: promptField.value.trim(), conditions: conditionFields.map(field => field.value.trim()) };
+    if (command !== 'get' && !window.confirm('Apply these settings and clear previous classification suggestions? Your emails will not change.')) return;
+    config.inert = true;
+    try {
+      const values = await window.__TAURI__.core.invoke('classification_settings', { command, input: command === 'save' ? input : null });
+      if (!values?.conditions) return;
+      engine.value = values.engine; engine.onchange();
+      promptField.value = values.prompt;
+      conditionFields.forEach((field, i) => { field.value = values.conditions[i]; });
+      feedback.textContent = command === 'get' ? '' : command === 'reset' ? 'Defaults restored.' : 'Classification settings saved.';
+      if (command !== 'get' && mounted()) void analyze('status');
+    } catch (error) { feedback.textContent = String(error); }
+    finally { config.inert = false; }
+  }
+  config.onsubmit = event => { event.preventDefault(); void settings('save'); };
+  get('classification-reset').onclick = () => void settings('reset');
+  let clock, stage = '', since = 0;
+  function setStage(text) {
+    clearInterval(clock);
+    const el = get('analysis-stage');
+    el.hidden = !text;
+    if (!text) return;
+    stage = text; since = performance.now();
+    const tick = () => { el.textContent = `${stage} · ${Math.floor((performance.now() - since) / 1000)}s`; };
+    tick(); clock = setInterval(tick, 1000);
+  }
+  function showCounts(result) {
+    const progress = get('analysis-progress');
+    progress.hidden = !result.running && !result.total;
+    progress.max = Math.max(1, result.total);
+    progress.value = result.analyzed;
+    get('analysis-status').textContent = result.error || `${result.analyzed} of ${result.total} analyzed`;
+  }
   async function analyze(command) {
     clearTimeout(analysisTimer);
     const ticket = ++analysisTicket;
     const button = get('analyze-mail');
     button.disabled = true;
     try {
-      const result = await window.__TAURI__.core.invoke('assistant_categories', { command });
+      const events = [];
+      let current;
+      if (command === 'start') setStage('Preparing local analysis');
+      const progress = window.__TAURI__.core.Channel ? new window.__TAURI__.core.Channel() : null;
+      function receive(event) {
+        if (!mounted() || ticket !== analysisTicket) return;
+        if (!current) { events.push(event); return; }
+        if (event.stage) setStage(event.stage);
+        if (event.row) {
+          const group = current.groups.find(group => group.name === event.group);
+          if (group && !group.rows.some(row => row.id === event.row.id)) {
+            group.rows.push(event.row); current.analyzed++;
+            showCounts(current); drawGroups([group]);
+          }
+        }
+        if (event.finished) void analyze('status');
+      }
+      if (progress) progress.onmessage = receive;
+      const result = await window.__TAURI__.core.invoke('assistant_categories', { command, progress });
       if (!mounted() || ticket !== analysisTicket) return;
       mode = result.running ? 'stop' : 'start';
       button.textContent = result.running ? 'Stop analysis' : 'Analyze inbox';
-      get('analysis-status').textContent = result.error || `${result.analyzed} of ${result.total} analyzed${result.running ? ' · Working locally…' : ''}`;
+      current = result;
+      showCounts(result);
       drawGroups(result.groups);
-      if (result.running) analysisTimer = setTimeout(() => analyze('status'), 3000);
+      if (!result.running) setStage('');
+      else {
+        setStage('Working locally');
+        if (command !== 'start' || !progress) analysisTimer = setTimeout(() => analyze('status'), 2500);
+      }
+      events.forEach(receive);
     } catch (error) {
-      if (ticket === analysisTicket) get('analysis-status').textContent = String(error);
+      if (ticket === analysisTicket) { setStage(''); get('analysis-status').textContent = String(error); }
     } finally { if (ticket === analysisTicket) button.disabled = false; }
   }
   for (const name of Object.keys(panels)) get(`assistant-${name}`).onclick = () => switchPanel(name);

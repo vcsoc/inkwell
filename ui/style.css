@@ -93,6 +93,15 @@ aside { background: var(--sidebar); color: var(--sidebar-foreground); border-rig
 .assistant-switch button { font-weight: 550; font-size: .89rem; padding: 4px 8px; min-height: 30px; }
 .assistant-switch button[aria-pressed='true'] { box-shadow: inset 0 -2px var(--brand-hexagon); }
 #analysis-status, #analysis-panel .metadata { font-size: .86rem; }
+#analysis-progress { width: 100%; height: 8px; margin-top: 12px; accent-color: var(--brand-hexagon); }
+#analysis-stage { margin-block: 4px; font-variant-numeric: tabular-nums; }
+#classification-settings, #classification-conditions, #classification-settings label { display: grid; gap: 8px; min-width: 0; }
+#classification-settings { border-top: 1px solid var(--border); margin-top: 1rem; padding-block: 12px; }
+#classification-settings :is(p, h3) { margin: 4px 0; }
+#classification-settings textarea { font: inherit; line-height: 1.45; resize: vertical; width: 100%; min-width: 0; padding: 8px; border: 1px solid var(--input); border-radius: var(--radius); background: var(--background); color: var(--foreground); }
+#classification-settings select { max-width: 100%; }
+#classification-conditions label { border-inline-start: 3px solid var(--category); padding-inline-start: 10px; }
+#classification-feedback { color: var(--muted-foreground); }
 .assistant-category { min-width: 0; margin-block-end: 7px; }
 .assistant-category summary { cursor: pointer; padding: 9px 12px; border-radius: var(--radius); border-inline-start: 4px solid var(--category); background: linear-gradient(95deg, color-mix(in srgb, var(--category) 21%, var(--background)), color-mix(in srgb, var(--category) 6%, var(--background))); color: var(--foreground); font-weight: 650; }
 .assistant-category summary::marker { color: var(--category); }

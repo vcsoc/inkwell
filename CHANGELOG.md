@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.2.5
+
+- Stream Inbox classifications as each result is saved. Show model preparation, elapsed time and progress without waiting for a four-message batch.
+- Add editable classification prompts and group conditions with a reset option. Offer the Laya English encoder alongside Qwen for on-device sorting.
+
 ## 0.2.4
 
 - Show a persistent Unsubscribed badge beside the date on messages from confirmed sender addresses. Highlight messages received after confirmation in amber.

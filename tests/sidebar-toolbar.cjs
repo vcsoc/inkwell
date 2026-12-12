@@ -37,8 +37,19 @@ const { app } = require('../src-tauri/tauri.conf.json');
             { key: 'remote:8', label: 'Inbox', account: 'work@example.test', role: 'inbox', unread: 5486 },
             { key: 'remote:92', label: 'Projects/Receipts', account: 'other@example.test' },
           ];
+          case 'classification_settings': {
+            const defaults = { engine: 'qwen', prompt: 'Sort mail.', conditions: ['deadlines', 'jobs', 'offers', 'spam', 'other'] };
+            if (args.command === 'save') f.settings = args.input;
+            if (args.command === 'reset') f.settings = defaults;
+            return f.settings || defaults;
+          }
           case 'assistant_categories': {
-            if (args.command === 'start') f.analyzed = true;
+            if (args.command === 'start') {
+              f.channel = args.progress;
+              f.channel.onmessage({ stage: 'Classifying with Laya' });
+              f.channel.onmessage({ group: 'Urgent', row: { id: 2, subject: 'Classified 2', date: '2026-01-02', sender: 'Friend' } });
+              return { total: 2, running: true, analyzed: 0, groups: ['Urgent', 'Opportunities', 'Advertisements', 'Junk', 'Other'].map(name => ({ name, rows: [] })) };
+            }
             const rows = f.analyzed ? [1, 2].map(id => ({ id, subject: `Classified ${id}`, sender: 'Fixture', date: `2026-01-0${id}` })) : [];
             return { total: 2, running: false, analyzed: rows.length, groups: ['Urgent', 'Opportunities', 'Advertisements', 'Junk', 'Other'].map(name => ({ name, rows: name === 'Urgent' ? rows : [] })) };
           }
@@ -248,13 +259,28 @@ const { app } = require('../src-tauri/tauri.conf.json');
     await button('Open Inkwell Assistant').click();
     await button('Enable assistant').click();
     await button('Disable assistant').waitFor();
+    await page.getByLabel('Classification model').selectOption('laya');
+    await page.getByLabel('System prompt').fill('Prefer deadlines.');
+    await page.getByLabel('Urgent', { exact: true }).fill('Unpaid bills');
+    page.once('dialog', d => d.accept());
+    await button('Save settings').click();
+    await page.getByText('Classification settings saved.').waitFor();
+    assert.equal(await page.evaluate(() => window.fixture.settings.conditions[0]), 'Unpaid bills');
     await button('Inbox groups').click();
     await button('Analyze inbox').click();
+    await page.getByText('1 of 2 analyzed').waitFor();
+    await page.getByText('Urgent · 1').waitFor();
+    await page.evaluate(() => { window.fixture.analyzed = true; window.fixture.channel.onmessage({ finished: true }); });
     await page.getByText('Urgent · 2').waitFor();
     assert.equal(await page.locator('.assistant-category').count(), 5);
     assert.deepEqual(await page.locator('.assistant-category .subject').allTextContents(), ['Classified 2', 'Classified 1']);
     await rows.first().click();
     await page.locator('#reader h2').waitFor();
+    await button('Model').click();
+    page.once('dialog', d => d.accept());
+    await button('Reset to defaults').click();
+    await page.getByText('Defaults restored.').waitFor();
+    assert.equal(await page.getByLabel('System prompt').inputValue(), 'Sort mail.');
     await button('Mail').click();
     await rows.nth(0).click({ modifiers: ['Control'] });
     await rows.nth(2).click({ modifiers: ['Control'] });
