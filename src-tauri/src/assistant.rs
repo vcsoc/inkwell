@@ -331,6 +331,10 @@ fn worker() {
     }
 }
 
+pub fn enabled() -> Result<bool, String> {
+    Ok(state()?.snapshot.enabled)
+}
+
 pub fn control(command: &str, ids: Vec<i64>, job_id: Option<u64>) -> Result<Snapshot, String> {
     let mut manager = state()?;
     match command {

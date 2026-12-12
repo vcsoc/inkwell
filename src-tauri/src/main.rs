@@ -144,6 +144,19 @@ async fn save_draft(
 }
 mod assistant;
 mod assistant_browser;
+mod assistant_categories;
+
+#[tauri::command]
+async fn assistant_categories(command: String) -> Result<assistant_categories::Snapshot, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        if command == "start" && !assistant::enabled()? {
+            return Err("Enable Inkwell AI Assistant first.".into());
+        }
+        assistant_categories::control(&command)
+    })
+    .await
+    .map_err(|_| "Inbox analysis worker stopped.".to_string())?
+}
 mod assistant_model;
 mod local_translation;
 mod mail_rules;
@@ -155,6 +168,9 @@ async fn assistant_control(
     job: Option<u64>,
 ) -> Result<assistant::Snapshot, String> {
     tauri::async_runtime::spawn_blocking(move || {
+        if command == "disable" || command == "start" {
+            let _ = assistant_categories::control("stop");
+        }
         assistant::control(&command, ids.unwrap_or_default(), job)
     })
     .await
@@ -730,6 +746,7 @@ fn main() {
             start_inbox_job,
             manage_mail_rules,
             assistant_control,
+            assistant_categories,
             inbox_job_status,
             events,
             save_local_event,

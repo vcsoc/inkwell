@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.2.3
+
+- Add Inkwell Assistant above All Folders, with local Inbox classification, color-coded groups sorted newest first, and an integrated message reader.
+- Move unsubscribe activity, controls and model setup to the Assistant page. Keep a shortcut in Settings > Plugins.
+- Limit the expanded workspace search field to 560 pixels.
+
 ## 0.2.2
 
 - Create an editable sender rule directly from a message menu.

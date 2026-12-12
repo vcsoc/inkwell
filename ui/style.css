@@ -87,7 +87,17 @@ aside { background: var(--sidebar); color: var(--sidebar-foreground); border-rig
 #rule-form, #rule-form label:not(:last-of-type) { display: grid; gap: 6px; min-width: 0; }
 #rule-form :is(select, input) { max-width: 100%; }
 #rules-list, #assistant-jobs { overflow-wrap: anywhere; }
-#plugins-panel > p { max-width: 68ch; line-height: 1.5; }
+#plugins-panel > p, #assistant-page p { max-width: 68ch; line-height: 1.5; }
+#sections [data-view='assistant'] .nav-icon { color: var(--brand-hexagon); }
+.assistant-switch { display: flex; flex-wrap: wrap; gap: 4px; border-bottom: 1px solid var(--border); padding-block: 4px 10px; margin-bottom: 12px; }
+.assistant-switch button { font-weight: 550; font-size: .89rem; padding: 4px 8px; min-height: 30px; }
+.assistant-switch button[aria-pressed='true'] { box-shadow: inset 0 -2px var(--brand-hexagon); }
+#analysis-status, #analysis-panel .metadata { font-size: .86rem; }
+.assistant-category { min-width: 0; margin-block-end: 7px; }
+.assistant-category summary { cursor: pointer; padding: 9px 12px; border-radius: var(--radius); border-inline-start: 4px solid var(--category); background: linear-gradient(95deg, color-mix(in srgb, var(--category) 21%, var(--background)), color-mix(in srgb, var(--category) 6%, var(--background))); color: var(--foreground); font-weight: 650; }
+.assistant-category summary::marker { color: var(--category); }
+.assistant-category > div { display: grid; gap: 4px; padding: 6px 0; color: var(--muted-foreground); font-size: .9rem; }
+.assistant-category .mail-card { font-size: 1rem; }
 #assistant-monitor { min-height: 22px; padding: 1px 6px; border: 0; color: var(--primary); background: transparent; white-space: nowrap; font-size: inherit; }
 #assistant-jobs .record { margin-block: 14px; padding: 12px; border: 1px solid var(--border); border-inline-start: 3px solid var(--brand-hexagon); border-radius: var(--radius); }
 #assistant-jobs summary { cursor: pointer; margin-top: 8px; }
@@ -154,7 +164,8 @@ h1, h2 { font-family: var(--heading-font, inherit); font-weight: 600; letter-spa
 h1 { margin: 0 0 8px; font-size: 24px; }
 h2 { margin: 8px 0; font-size: 16px; }
 #search-form { display: flex; flex: 0 1 430px; min-width: 0; flex-wrap: wrap; gap: 4px; }
-#search-form:has(#search:focus, #search:not(:placeholder-shown)) { flex-grow: 1; }
+#search-form:has(#search:focus, #search:not(:placeholder-shown)) { flex-grow: 1; max-width: 740px; }
+#search-form #search { max-width: min(560px, 100%); }
 .view-header { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
 #mail-view { display: flex; align-items: center; gap: 2px; }
 #mail-view button { display: grid; place-items: center; min-height: 28px; width: 30px; padding: 2px; border: 1px solid transparent; background: transparent; color: var(--muted-foreground); }

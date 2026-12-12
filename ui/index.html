@@ -55,6 +55,7 @@
           <button data-view="calendar" type="button" aria-pressed="false">Calendar</button>
           <button data-view="contacts" type="button" aria-pressed="false">Contacts</button>
           <button data-view="theme" type="button" aria-pressed="false">Theme Studio</button>
+          <button data-view="assistant" type="button" aria-pressed="false">Inkwell Assistant</button>
         </nav>
 
         <nav id="folders" aria-label="Mail folders"></nav>
@@ -72,6 +73,30 @@
             <button type="button" id="individual-view" aria-label="Individual messages" title="Individual messages"></button>
             <button type="button" id="thread-view" aria-label="Group by subject" title="Group by subject, including replies and forwards"></button>
           </div>
+        </div>
+        <div id="assistant-page" hidden>
+          <div class="assistant-switch" role="group" aria-label="Assistant tools">
+            <button type="button" id="assistant-mail">Inbox groups</button>
+            <button type="button" id="assistant-activity">Unsubscribe activity</button>
+            <button type="button" id="assistant-setup">Model</button>
+          </div>
+          <section id="analysis-panel">
+            <div class="theme-actions"><button type="button" id="analyze-mail">Analyze inbox</button><span id="analysis-status" role="status"></span></div>
+            <p class="metadata">Private, on-device suggestions. Categories do not move mail or mark it read.</p>
+          </section>
+          <section id="model-panel" hidden>
+        <h2>Inkwell AI Assistant</h2>
+        <p>Group your inbox and review newsletter unsubscribe options with a local model. Activation verifies or downloads Qwen3 4B (2.5 GB). Your mail is not sent to an AI service.</p>
+        <button id="assistant-enable" type="button">Enable assistant</button>
+        <p id="assistant-status" role="status"></p>
+        <p class="metadata">Only run this on trusted newsletters. Visiting unsubscribe links can confirm your address to a sender. The browser searches linked pages without cookies or scripts.</p>
+          </section>
+          <section id="activity-panel" hidden>
+        <h3>Unsubscribe activity</h3>
+        <p id="assistant-summary"></p>
+        <div class="theme-actions"><button id="assistant-pause" type="button">Pause all</button><button id="assistant-stop" type="button">Stop all</button><button id="assistant-clear" type="button">Clear finished history</button></div>
+        <div id="assistant-jobs"></div>
+          </section>
         </div>
         <p id="status" role="status"></p>
         <div id="bulk-actions" role="group" aria-label="Selected messages" hidden></div>
@@ -98,14 +123,8 @@
       <section id="appearance-panel" role="tabpanel" aria-labelledby="appearance-tab"></section>
       <section id="plugins-panel" role="tabpanel" aria-labelledby="plugins-tab" hidden>
         <h2>Inkwell AI Assistant</h2>
-        <p>Review selected messages and unsubscribe from mailing lists using a local model. Activation verifies or downloads Qwen3 4B (2.5 GB). Your mail is not sent to an AI service.</p>
-        <button id="assistant-enable" type="button">Enable assistant</button>
-        <p id="assistant-status" role="status"></p>
-        <p class="metadata">Only run this on trusted newsletters. Visiting unsubscribe links can confirm your address to a sender. The browser searches linked pages without cookies or scripts.</p>
-        <h3>Unsubscribe activity</h3>
-        <p id="assistant-summary"></p>
-        <div class="theme-actions"><button id="assistant-pause" type="button">Pause all</button><button id="assistant-stop" type="button">Stop all</button><button id="assistant-clear" type="button">Clear finished history</button></div>
-        <div id="assistant-jobs"></div>
+        <p>Manage local analysis and newsletter activity on the Inkwell Assistant page.</p>
+        <button id="assistant-shortcut" type="button">Open Inkwell Assistant</button>
       </section>
       <section id="rules-panel" role="tabpanel" aria-labelledby="email-rules" hidden>
       <h2 id="rules-title">Email rules</h2>

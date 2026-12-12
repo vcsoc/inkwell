@@ -19,6 +19,7 @@ function clearReader() {
   document.body.classList.remove('message-open');
 }
 const navPaths = {
+  assistant: 'M3 8h18v13H3zM3 9l9 7 9-7M16 1v5m-2.5-2.5h5M7 3v3M5.5 4.5h3',
   mail: 'M3 5h18v14H3zM3 6l9 7 9-7',
   calendar: 'M4 6h16v15H4zM8 3v6m8-6v6M4 11h16M8 15h2m4 0h2m-8 3h2',
   contacts: 'M16 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2M14 7a4 4 0 1 1-8 0 4 4 0 0 1 8 0zm6 14v-2a4 4 0 0 0-2-3.5M17 3.3a4 4 0 0 1 0 7.4',
@@ -652,6 +653,17 @@ async function load() {
   $('mail-tail-status').textContent = '';
   const { view, folder, search, scope } = state;
   const offset = 0;
+  $('assistant-page').hidden = view !== 'assistant';
+  $('mail-tabs').hidden = view === 'assistant' || !mailTabs.size;
+  if (view === 'assistant') {
+    $('title').textContent = 'Inkwell Assistant';
+    $('status').textContent = '';
+    $('rows').replaceChildren();
+    $('index').scrollTop = 0;
+    window.InkwellAssistant.mount(mailRow);
+    return;
+  }
+  window.InkwellAssistant?.leave();
   if (view === 'theme') {
     $('title').textContent = 'Theme Studio';
     $('status').textContent = '';

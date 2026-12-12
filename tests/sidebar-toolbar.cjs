@@ -37,6 +37,11 @@ const { app } = require('../src-tauri/tauri.conf.json');
             { key: 'remote:8', label: 'Inbox', account: 'work@example.test', role: 'inbox', unread: 5486 },
             { key: 'remote:92', label: 'Projects/Receipts', account: 'other@example.test' },
           ];
+          case 'assistant_categories': {
+            if (args.command === 'start') f.analyzed = true;
+            const rows = f.analyzed ? [1, 2].map(id => ({ id, subject: `Classified ${id}`, sender: 'Fixture', date: `2026-01-0${id}` })) : [];
+            return { total: 2, running: false, analyzed: rows.length, groups: ['Urgent', 'Opportunities', 'Advertisements', 'Junk', 'Other'].map(name => ({ name, rows: name === 'Urgent' ? rows : [] })) };
+          }
           case 'assistant_control': {
             const assistant = f.assistant ||= { enabled: false, setup: false, jobs: [] };
             if (args.command === 'enable') assistant.enabled = true;
@@ -237,9 +242,17 @@ const { app } = require('../src-tauri/tauri.conf.json');
     await button('Settings').click();
     await page.getByRole('tabpanel', { name: 'Appearance' }).getByLabel('Theme preset').waitFor();
     await page.getByRole('tab', { name: 'Plugins' }).click();
+    await button('Open Inkwell Assistant').click();
     await button('Enable assistant').click();
     await button('Disable assistant').waitFor();
-    await button('Close').click();
+    await button('Inbox groups').click();
+    await button('Analyze inbox').click();
+    await page.getByText('Urgent · 2').waitFor();
+    assert.equal(await page.locator('.assistant-category').count(), 5);
+    assert.deepEqual(await page.locator('.assistant-category .subject').allTextContents(), ['Classified 2', 'Classified 1']);
+    await rows.first().click();
+    await page.locator('#reader h2').waitFor();
+    await button('Mail').click();
     await rows.nth(0).click({ modifiers: ['Control'] });
     await rows.nth(2).click({ modifiers: ['Control'] });
     await rows.nth(0).click({ button: 'right' });
@@ -250,6 +263,8 @@ const { app } = require('../src-tauri/tauri.conf.json');
     await page.waitForFunction(() => window.fixture.assistant.jobs.filter(j => j.state === 'stopped').length === 1);
     await button('Stop all').click();
     await page.waitForFunction(() => window.fixture.assistant.jobs.every(j => j.state === 'stopped'));
+    await button('Mail').click();
+    await button('Settings').click();
     await page.getByRole('tab', { name: 'Email rules' }).click();
     await button('New rule').click();
     await page.getByLabel('Rule name').fill('Receipts');

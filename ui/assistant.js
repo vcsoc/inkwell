@@ -5,10 +5,94 @@ window.InkwellAssistant = (() => {
   const monitor = get('assistant-monitor'), jobs = get('assistant-jobs');
   let snapshot, timer, generation = 0;
   const active = job => ['queued', 'running', 'paused', 'review', 'held'].includes(job.state);
-  function show() {
-    if (!get('rules-dialog').open) get('open-settings').click();
-    get('plugins-tab').click();
+  let section = 'mail', makeRow, analysisTimer, analysisTicket = 0, mode = 'status';
+  const panels = { mail: 'analysis-panel', activity: 'activity-panel', setup: 'model-panel' };
+  const shades = { Urgent: '#d94a52', Opportunities: '#009681', Advertisements: '#c47c12', Junk: '#a36b8d', Other: '#4989be' };
+  const mounted = () => !get('assistant-page').hidden;
+  function switchPanel(next) {
+    section = next;
+    for (const [name, panel] of Object.entries(panels)) {
+      get(panel).hidden = section !== name;
+      get(`assistant-${name}`).setAttribute('aria-pressed', String(section === name));
+    }
+    get('rows').hidden = next !== 'mail';
+    get('index').scrollTop = 0;
   }
+  function show(next) {
+    if (get('rules-dialog').open) get('rules-dialog').close();
+    if (!mounted()) document.querySelector('#sections [data-view="assistant"]').click();
+    switchPanel(next);
+  }
+  function leave() {
+    clearTimeout(analysisTimer);
+    analysisTicket++;
+    get('rows').hidden = false;
+  }
+  function mount(row) {
+    makeRow = row;
+    switchPanel('mail');
+    void control('status');
+    void analyze('status');
+  }
+  function drawGroups(groups) {
+    const parent = get('rows');
+    for (const group of groups) {
+      let blade = [...parent.children].find(el => el.dataset.name === group.name);
+      if (!blade) {
+        blade = document.createElement('details'); blade.open = true;
+        blade.className = 'assistant-category'; blade.dataset.name = group.name;
+        blade.style.setProperty('--category', shades[group.name] || shades.Other);
+        blade.append(document.createElement('summary'), document.createElement('div'));
+        parent.append(blade);
+      }
+      const list = blade.lastElementChild;
+      blade.firstElementChild.textContent = `${group.name} · ${group.rows.length}`;
+      const rows = group.rows.slice().sort((a,b) => Date.parse(b.date) - Date.parse(a.date) || b.id - a.id);
+      const signature = JSON.stringify(rows.map(row => [row.id, row.unread, row.date, row.subject, row.sender]));
+      if (blade.signature === signature) continue;
+      blade.signature = signature;
+      const old = new Map([...list.children].map(card => [card.querySelector('.mail-row')?.dataset.messageId, card]));
+      list.replaceChildren();
+      let limit = 0;
+      const more = document.createElement('button'); more.type = 'button'; more.textContent = 'Show more';
+      function append() {
+        more.remove();
+        const batch = rows.slice(limit, limit + 30);
+        for (const item of batch) {
+          const existing = old.get(String(item.id));
+          list.append(existing || makeRow(item));
+        }
+        limit += batch.length;
+        if (limit < rows.length) list.append(more);
+      }
+      more.onclick = append;
+      append();
+      if (!rows.length) list.textContent = 'No messages in this group yet.';
+    }
+  }
+  async function analyze(command) {
+    clearTimeout(analysisTimer);
+    const ticket = ++analysisTicket;
+    const button = get('analyze-mail');
+    button.disabled = true;
+    try {
+      const result = await window.__TAURI__.core.invoke('assistant_categories', { command });
+      if (!mounted() || ticket !== analysisTicket) return;
+      mode = result.running ? 'stop' : 'start';
+      button.textContent = result.running ? 'Stop analysis' : 'Analyze inbox';
+      get('analysis-status').textContent = result.error || `${result.analyzed} of ${result.total} analyzed${result.running ? ' · Working locally…' : ''}`;
+      drawGroups(result.groups);
+      if (result.running) analysisTimer = setTimeout(() => analyze('status'), 3000);
+    } catch (error) {
+      if (ticket === analysisTicket) get('analysis-status').textContent = String(error);
+    } finally { if (ticket === analysisTicket) button.disabled = false; }
+  }
+  for (const name of Object.keys(panels)) get(`assistant-${name}`).onclick = () => switchPanel(name);
+  get('analyze-mail').onclick = () => {
+    if (!snapshot?.enabled) return switchPanel('setup');
+    void analyze(mode === 'stop' ? 'stop' : 'start');
+  };
+  get('assistant-shortcut').onclick = () => show('setup');
   function render(data) {
     const previous = snapshot;
     snapshot = data;
@@ -63,14 +147,13 @@ window.InkwellAssistant = (() => {
   get('assistant-pause').onclick = () => void control(get('assistant-pause').textContent === 'Resume all' ? 'resume_all' : 'pause_all');
   get('assistant-stop').onclick = () => void control('stop_all');
   get('assistant-clear').onclick = () => void control('clear');
-  monitor.onclick = show;
-  get('plugins-tab').addEventListener('click', () => void control('status'));
+  monitor.onclick = () => show('activity');
   void control('status');
   function start(ids) {
-    if (!snapshot?.enabled) { show(); return; }
+    if (!snapshot?.enabled) { show('setup'); return; }
     if (!window.confirm(`Unsubscribe using ${ids.length} selected message(s)? Only proceed for trusted senders. Visiting a link may confirm your address. A submitted request cannot be undone.`)) return;
-    show();
+    show('activity');
     void control('start', { ids });
   }
-  return { start };
+  return { start, mount, leave };
 })();
