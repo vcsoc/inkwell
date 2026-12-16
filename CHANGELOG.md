@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.2.7
+
+- Add a local Admin dashboard with worker and thread activity, rule statistics, mailbox volume and sync graphs.
+- Run saved Outlook rules on existing cached messages from Settings or a folder context menu, optionally including subfolders.
+- Add colored collapsible mail groups, a search filter popover, and a live 24-hour clock.
+
 ## 0.2.6
 
 - Correct Assistant categories per message or remember a category for future mail from that sender.

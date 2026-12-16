@@ -394,7 +394,7 @@
           [action('Open in New Tab', a.openTab), action('Open in New Window', a.openWindow, 'Separate Inkwell windows are not available.'), action('Search Messages...', a.search)],
           [action('New Subfolder...', a.newSubfolder, providerUnsupported), action('Delete', a.delete, providerUnsupported), action('Rename', a.rename, providerUnsupported)],
           [destinationMenu('Move To', a.move), destinationMenu('Copy To', a.copy)],
-          [action('Compact Folder', a.compact, 'Inkwell does not compact provider folders.'), action('Mark all as read', a.markRead, providerUnsupported)],
+          [action('Compact Folder', a.compact, 'Inkwell does not compact provider folders.'), action('Run rules now', a.runRules), action('Mark all as read', a.markRead, providerUnsupported)],
           [action('Favorite Folder', () => toggleFavorite(folder.key), undefined, { checked: isFavorite(folder.key) }), action('Properties', () => properties(folder))],
         ];
       });

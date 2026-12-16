@@ -3,7 +3,27 @@ window.InkwellRules = (() => {
   const byId = id => document.getElementById(id);
   const dialog = byId('rules-dialog'), form = byId('rule-form'), fields = form.elements;
   const list = byId('rules-list'), status = byId('rule-status'), create = byId('new-rule');
-  let folders = [], editing = null, busy = false;
+  let folders = [], editing = null, busy = false, running = false;
+  const runner = byId('rule-runner'), folderSelect = byId('rule-folder'), runAll = byId('run-rules');
+  async function run(rule = null) {
+    if (busy || running) return;
+    const folder = folderSelect.value, subfolders = byId('rule-subfolders').checked;
+    const label = folderSelect.selectedOptions[0]?.textContent;
+    if (!folder || !window.confirm(`Run ${rule ? `“${rule.name}”` : 'all enabled rules'} on cached Outlook messages in ${label}${subfolders ? ' and its subfolders' : ''}? Matching messages will be changed in Outlook.`)) return;
+    running = true; runner.inert = list.inert = true; create.disabled = true;
+    status.textContent = `Running rules on ${label}…`;
+    reportOperation(status.textContent);
+    try {
+      const result = await window.__TAURI__.core.invoke('run_mail_rules', { folder, subfolders, ruleId: rule?.id ?? null });
+      status.textContent = `${result.matched} matched · ${result.changed} changed · ${result.failed} failed. ${result.errors.join(' ')}`;
+      if (result.changed) {
+        if (state.view === 'mail' || state.view === 'search') { clearReader(); void refresh(); }
+        else void refreshFolderBadges();
+      }
+    } catch (error) { status.textContent = String(error); }
+    finally { running = false; runner.inert = list.inert = false; create.disabled = !folders.length; reportOperation(status.textContent); }
+  }
+  runAll.onclick = () => void run();
   function action(label, callback) {
     const el = document.createElement('button');
     el.type = 'button'; el.textContent = label; el.onclick = callback;
@@ -22,12 +42,12 @@ window.InkwellRules = (() => {
     if (selected) fields.destination.value = String(selected);
   }
   function showList() {
-    form.hidden = true; list.hidden = false; create.hidden = false;
+    form.hidden = true; runner.hidden = list.hidden = create.hidden = false;
     editing = null; status.textContent = '';
   }
   function edit(rule) {
     editing = rule;
-    form.reset(); form.hidden = false; list.hidden = create.hidden = true;
+    form.reset(); form.hidden = false; runner.hidden = list.hidden = create.hidden = true;
     status.textContent = '';
     if (rule) {
       for (const key of ['name', 'account', 'field', 'action']) fields[key].value = rule[key];
@@ -39,6 +59,7 @@ window.InkwellRules = (() => {
   }
   function render(rules) {
     showList(); list.replaceChildren();
+    runAll.disabled = !rules.some(rule => rule.enabled);
     if (!rules.length) list.textContent = 'No email rules yet.';
     for (const rule of rules) {
       const row = document.createElement('article'); row.className = 'record';
@@ -47,7 +68,9 @@ window.InkwellRules = (() => {
       const target = folders.find(folder => folder.key === `remote:${rule.destination}`);
       info.textContent = `${rule.account} · ${rule.field} contains “${rule.contains}” → ${rule.action}${rule.destination ? ' ' + (target?.label || '(folder unavailable)') : ''}`;
       const controls = document.createElement('div'); controls.className = 'theme-actions';
-      controls.append(action(rule.enabled ? 'Disable' : 'Enable', () => manage('save', { ...rule, enabled: !rule.enabled })),
+      const runOne = action('Run this rule', () => void run(rule));
+      runOne.disabled = !rule.enabled;
+      controls.append(runOne, action(rule.enabled ? 'Disable' : 'Enable', () => manage('save', { ...rule, enabled: !rule.enabled })),
         action('Edit', () => edit(rule)), action('Delete', () => {
           if (window.confirm(`Delete “${rule.name}” and cancel pending actions?`)) void manage('delete', rule);
         }));
@@ -106,13 +129,17 @@ window.InkwellRules = (() => {
     window.InkwellTheme.revert();
     byId('appearance-panel').replaceChildren();
   };
-  async function open(all, sender = null) {
+  async function open(all, sender = null, key = 'inbox', runMode = false) {
+    if (running) { dialog.showModal(); activate(byId('email-rules')); return; }
+    folderSelect.replaceChildren(...all.map(folder => new Option([folder.account, folder.label].filter(Boolean).join(' / '), folder.key)));
+    folderSelect.value = key;
+    byId('rule-subfolders').checked = true;
     folders = all.filter(folder => folder.account && folder.key.startsWith('remote:'));
     fields.account.replaceChildren(...[...new Set(folders.map(folder => folder.account))].map(account => new Option(account, account)));
     showList(); list.replaceChildren();
     window.InkwellTheme.mount(byId('appearance-panel'));
     dialog.showModal();
-    activate(sender ? byId('email-rules') : tabs[0]);
+    activate(sender || runMode ? byId('email-rules') : tabs[0]);
     await manage('list');
     if (sender && dialog.open && folders.length) {
       edit(null);
@@ -125,5 +152,5 @@ window.InkwellRules = (() => {
       fields.name.select();
     }
   }
-  return { open };
+  return { open, runFolder: (all, key) => open(all, null, key, true) };
 })();

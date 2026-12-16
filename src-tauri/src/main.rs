@@ -142,6 +142,7 @@ async fn save_draft(
     .map_err(|_| "Could not save the draft.".to_owned())?
     .map_err(|error| error.to_string())
 }
+mod admin;
 mod assistant;
 mod assistant_browser;
 mod assistant_categories;
@@ -205,6 +206,20 @@ async fn manage_mail_rules(
     })
     .await
     .map_err(|_| "Could not start email rule manager.".to_string())?
+}
+
+#[tauri::command]
+async fn run_mail_rules(
+    folder: String,
+    subfolders: bool,
+    rule_id: Option<i64>,
+) -> Result<mail_rules::RunReport, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let path = workspace_database().ok_or_else(|| StoreError::Missing.to_string())?;
+        mail_rules::run(&path, &folder, subfolders, rule_id)
+    })
+    .await
+    .map_err(|_| "Email rule worker stopped. Check Outlook before retrying.".to_string())?
 }
 mod outlook_calendar_write;
 mod outlook_mail_write;
@@ -341,6 +356,7 @@ fn launch_outlook_sync() -> std::io::Result<()> {
                     }
                 };
                 job.running = false;
+                admin::record_pass(job);
             }
         })?;
     SYNC_TRIGGER
@@ -741,6 +757,7 @@ fn main() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
+            admin::dashboard,
             folders,
             mark_folder_read,
             messages,
@@ -761,6 +778,7 @@ fn main() {
             recent_sent_addresses,
             start_inbox_job,
             manage_mail_rules,
+            run_mail_rules,
             assistant_control,
             assistant_categories,
             classification_settings,

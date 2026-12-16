@@ -127,6 +127,14 @@ struct Row {
     outlook_account: Option<String>,
 }
 
+pub fn activity() -> &'static str {
+    match WORKER.try_lock() {
+        Ok(worker) if worker.cancel.is_some() => "Running",
+        Ok(worker) if worker.error.is_some() => "Failed",
+        Ok(_) => "Idle",
+        Err(_) => "Busy",
+    }
+}
 struct Worker {
     cancel: Option<Arc<AtomicBool>>,
     error: Option<String>,

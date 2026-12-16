@@ -17,6 +17,8 @@
     <script src="mail-menus.js" defer></script>
     <script src="rules.js" defer></script>
     <script src="assistant.js" defer></script>
+    <link rel="stylesheet" href="admin.css">
+    <script src="admin.js" defer></script>
     <script src="app.js" defer></script>
   </head>
   <body>
@@ -25,10 +27,9 @@
       <button class="wordmark" id="wordmark-sync" type="button" aria-label="Inkwell: Sync Outlook Inbox" title="Double-click to sync Outlook Inbox (Enter or Space with keyboard)"><span class="wordmark-name">inkwell</span><span class="wordmark-mark">&reg;</span></button>
     </div>
     <header class="masthead">
-      <button id="open-settings" class="toolbar-icon" type="button" aria-label="Settings" title="Settings" aria-haspopup="dialog"></button>
+      <div class="search-box">
       <form id="search-form" role="search">
         <input type="search" id="search" aria-label="Search workspace" placeholder="Search workspace" maxlength="200">
-        <select id="search-scope" aria-label="Search scope"><option value="workspace">Workspace</option><option value="all">All mail</option><option value="folder">This folder</option><option value="subfolders">Include subfolders</option></select>
         <button id="submit-search" class="toolbar-icon" type="submit" aria-label="Search" title="Search"></button>
       </form>
       <form id="mail-filters" aria-label="Mail filters" class="mail-filters">
@@ -41,10 +42,14 @@
         </label>
         <button id="clear-mail-filters" class="toolbar-icon" type="reset" aria-label="Clear" title="Clear mail filters and reset sort"></button>
       </form>
+      </div>
       <div class="theme-actions" role="group" aria-label="Workspace actions">
+        <select id="search-scope" aria-label="Search scope"><option value="workspace">Workspace</option><option value="all">All mail</option><option value="folder">This folder</option><option value="subfolders">Include subfolders</option></select>
         <button id="new-draft" class="toolbar-icon primary" type="button" aria-label="Compose" title="Compose"></button>
         <button id="sync-inbox" class="toolbar-icon" type="button" aria-label="Sync Outlook Inbox" title="Sync Outlook Inbox: import mail that is not already cached"></button>
         <button id="refresh" class="toolbar-icon" type="button" aria-label="Refresh" title="Refresh local workspace data"></button>
+      <button id="open-settings" class="toolbar-icon" type="button" aria-label="Settings" title="Settings" aria-haspopup="dialog"></button>
+        <time id="workspace-clock"></time>
       </div>
     </header>
     </div>
@@ -55,6 +60,7 @@
           <button data-view="calendar" type="button" aria-pressed="false">Calendar</button>
           <button data-view="contacts" type="button" aria-pressed="false">Contacts</button>
           <button data-view="theme" type="button" aria-pressed="false">Theme Studio</button>
+          <button data-view="admin" type="button" aria-pressed="false">Admin dashboard</button>
           <button data-view="assistant" type="button" aria-pressed="false">Inkwell Assistant</button>
         </nav>
 
@@ -158,7 +164,12 @@
       </section>
       <section id="rules-panel" role="tabpanel" aria-labelledby="email-rules" hidden>
       <h2 id="rules-title">Email rules</h2>
-      <p class="metadata">Only new Outlook Inbox mail received after saving is checked during sync. The first matching enabled rule wins. Changes go to Outlook.</p>
+      <p class="metadata">New Inbox mail is checked automatically. Run saved rules on existing cached mail below. The first matching enabled rule wins. Changes go to Outlook.</p>
+      <div id="rule-runner">
+        <label>Run on folder <select id="rule-folder" aria-label="Run on folder"></select></label>
+        <label><input id="rule-subfolders" type="checkbox" checked> Include subfolders</label>
+        <button id="run-rules" type="button">Run rules now</button>
+      </div>
       <div id="rules-list"></div>
       <form id="rule-form" hidden>
         <label>Rule name<input name="name" required maxlength="80"></label>

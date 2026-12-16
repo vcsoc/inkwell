@@ -374,6 +374,13 @@ fn worker() {
     }
 }
 
+pub fn activity() -> Result<serde_json::Value, String> {
+    let manager = state()?;
+    let jobs = &manager.snapshot.jobs;
+    Ok(
+        serde_json::json!({"enabled":manager.snapshot.enabled,"setup":manager.snapshot.setup,"active":jobs.iter().filter(|j|j.active()).count(),"confirmed":jobs.iter().filter(|j|j.state=="confirmed").count(),"total":jobs.len()}),
+    )
+}
 pub fn enabled() -> Result<bool, String> {
     Ok(state()?.snapshot.enabled)
 }

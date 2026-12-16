@@ -22,6 +22,7 @@ function clearReader() {
   document.body.classList.remove('message-open');
 }
 const navPaths = {
+  admin: 'M3 3h7v8H3zM14 3h7v5h-7zM3 15h7v6H3zM14 12h7v9h-7z',
   assistant: 'M3 8h18v13H3zM3 9l9 7 9-7M16 1v5m-2.5-2.5h5M7 3v3M5.5 4.5h3',
   mail: 'M3 5h18v14H3zM3 6l9 7 9-7',
   calendar: 'M4 6h16v15H4zM8 3v6m8-6v6M4 11h16M8 15h2m4 0h2m-8 3h2',
@@ -598,11 +599,25 @@ function groupedRows(items, args, cursor) {
       const label = timeline ? timelineLabel(item.date, cursor.now) : item.sender.trim() || 'Unknown sender';
       const key = label.normalize('NFKC').toLowerCase();
       if (key !== cursor.last) {
-        rows.push(element('h2', label, 'mail-group-heading'));
+        const section = element('details', null, 'mail-group');
+        section.open = true;
+        const headings = ['Today', 'This week', 'This month', 'Last month', 'Older'];
+        const hue = timeline ? [166, 212, 35, 332, 262][headings.indexOf(label)] : [...key].reduce((h, c) => (h * 31 + c.codePointAt(0)) % 360, 0);
+        section.style.setProperty('--category', `hsl(${hue} 60% 46%)`);
+        const body = element('div', null, 'mail-group-body');
+        section.append(element('summary', label, 'mail-group-heading'), body);
+        section.ontoggle = () => {
+          body.hidden = !section.open;
+          if (!section.open && [...selectedMail].some(row => body.contains(row))) resetSelection();
+        };
+        cursor.body = body;
+        rows.push(section);
         cursor.last = key;
       }
     }
-    rows.push(listRow(item, args));
+    const card = listRow(item, args);
+    if (cursor.body) cursor.body.append(card);
+    else rows.push(card);
   }
   return rows;
 }
@@ -674,7 +689,17 @@ async function load() {
   const { view, folder, search, scope } = state;
   const offset = 0;
   $('assistant-page').hidden = view !== 'assistant';
-  $('mail-tabs').hidden = view === 'assistant' || !mailTabs.size;
+  $('mail-tabs').hidden = ['assistant', 'admin'].includes(view) || !mailTabs.size;
+  window.InkwellAdmin?.leave();
+  if (view === 'admin') {
+    window.InkwellAssistant.leave();
+    $('title').textContent = 'Admin dashboard';
+    $('status').textContent = '';
+    $('rows').replaceChildren();
+    $('index').scrollTop = 0;
+    window.InkwellAdmin.mount($('rows'));
+    return;
+  }
   if (view === 'assistant') {
     $('title').textContent = 'Inkwell Assistant';
     $('status').textContent = '';
@@ -915,6 +940,7 @@ function folderActions(folder) {
     delete: id ? async () => {
       if (window.confirm('Delete this empty local folder?')) await localMail({ action: 'delete_folder', folder_id: id });
     } : null,
+    runRules: () => window.InkwellRules.runFolder(state.folders, folder.key),
     markRead: async () => {
       if (!window.confirm(`Mark all cached messages in ${folder.label} as read? Subfolders are not included.`)) return;
       const ticket = state.list;
@@ -1235,7 +1261,16 @@ for (const button of $('sections').querySelectorAll('button')) {
 }
 $('refresh').onclick = () => { if (state.view !== 'theme') void refresh(); };
 $('open-settings').append(lineIcon('M10 2h4l1 3 3 1 3-1 2 4-3 2v3l2 2-2 4-3-1-3 1-1 2H9l-1-3-3-1-2 1-2-4 3-2v-3L2 8l2-4 3 1 2-1zM16 12a4 4 0 1 1-8 0 4 4 0 0 1 8 0', 'action-icon'));
-$('open-settings').onclick = () => window.InkwellRules.open(state.folders);
+$('open-settings').onclick = () => window.InkwellRules.open(state.folders, null, state.folder);
+function tickClock() {
+  const now = new Date();
+  const part = options => now.toLocaleString('en-US', options);
+  $('workspace-clock').textContent = `${part({weekday:'short'})}, ${part({month:'short'})} ${String(now.getDate()).padStart(2, '0')}, ${part({hour:'2-digit', minute:'2-digit', hourCycle:'h23'})}`;
+  $('workspace-clock').dateTime = now.toISOString();
+  setTimeout(tickClock, 60000 - Date.now() % 60000);
+}
+tickClock();
+$('search').addEventListener('keydown', event => { if (event.key === 'Escape') $('search').blur(); });
 const syncButton = $('sync-inbox');
 const wordmark = $('wordmark-sync');
 const syncStatus = $('sync-status');
