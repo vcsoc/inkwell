@@ -276,7 +276,8 @@ const path = require('node:path');
     await page.getByLabel('Monthly pattern').selectOption('weekday');
     await page.getByLabel('Week of month').selectOption('-1');
     await page.getByLabel('Monthly weekday').selectOption('FR');
-    await button('Zoom').click();
+    await page.locator('#event-form [name=location]').fill('Zoo');
+    await page.getByRole('option', { name: 'Zoom', exact:true }).click();
     await button('Save event').click();
     await page.waitForFunction(() => window.eventFixture.fields.title === 'Monthly smoke');
     assert.deepEqual(await page.evaluate(() => {

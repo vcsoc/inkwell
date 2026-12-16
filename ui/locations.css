@@ -2,11 +2,19 @@
 .iw-locations textarea { display: block; width: 100%; resize: vertical; }
 .iw-locations small { color: var(--muted-foreground, inherit); line-height: 1.4; }
 .iw-locations output { font-variant-numeric: tabular-nums; font-size: .85rem; }
-.iw-actions, .iw-choices { display: flex; align-items: center; gap: 5px; flex-wrap: wrap; }
+.iw-actions, .iw-position { display: flex; align-items: center; gap: 5px; flex-wrap: wrap; }
 .iw-choices:empty, .iw-locations [hidden] { display: none; }
-.iw-choices { max-height: 9rem; overflow: auto; }
+.iw-locations { position: relative; }
+.iw-choices { position: absolute; inset: 0 0 auto; max-height: 12rem; overflow: auto; z-index: 5; border-radius: 7px; background: var(--popover, white); color: var(--popover-foreground, inherit); box-shadow: 0 6px 18px #0003; padding: 4px; }
+.iw-choices [role=option] { padding: 8px; cursor: pointer; border-radius: 5px; overflow-wrap: anywhere; }
+.iw-choices [role=option]:hover, .iw-choices [aria-selected=true] { background: var(--accent, #ddd); color: var(--accent-foreground, inherit); }
+.iw-position { margin-inline-start: auto; }
+.iw-position svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 1.7; }
+#event-dialog, #event-dialog :is(input, select, textarea, fieldset, button, .event-place, #event-repeat-options, .iw-map) { border: 0; }
+#event-dialog :is(input:not([type=checkbox]), select, textarea) { background: color-mix(in srgb, var(--foreground) 6%, var(--card)); }
+#event-dialog :is(input, select, textarea, button, .iw-surface):focus { outline: 2px solid color-mix(in srgb, var(--ring) 56%, transparent); outline-offset: 1px; }
+#event-dialog .event-place { padding-inline-start: 0; }
 .iw-locations button { width: auto; min-height: 28px; padding: 4px 9px; font-size: .87rem; }
-.iw-choices button { max-width: 100%; white-space: normal; overflow-wrap: anywhere; text-align: left; border-radius: 12px; }
 .iw-map { position: relative; height: clamp(180px, 30vh, 320px); overflow: hidden; border: 1px solid var(--border, #888); border-radius: var(--radius, 6px); background: #c9dce0; }
 .iw-surface { position: absolute; inset: 0; touch-action: none; cursor: crosshair; user-select: none; outline-offset: -3px; }
 .iw-surface:active { cursor: grabbing; }

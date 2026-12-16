@@ -41,10 +41,12 @@
   function mount(container, input, seedCoords) {
     mounted.get(container)?.dispose();
     container.innerHTML = `<div class="iw-locations">
-      <div class="iw-choices" role="group" aria-label="Location suggestions"></div>
-      <div class="iw-actions"><button type="button">Search Photon</button><button type="button" aria-expanded="false">Show map</button></div>
-      <label class="inline-check"><input type="checkbox" class="iw-online"> Online autocomplete with Photon</label>
-      <label>Latitude, longitude<input class="iw-coordinates" readonly placeholder="Select a point on the map"></label>
+      <div class="iw-choices" role="listbox" id="location-options" aria-label="Location suggestions" hidden></div>
+      <div class="iw-actions"><button type="button" aria-expanded="false">Show map</button>
+        <span class="iw-position" hidden><output class="iw-coordinates"></output>
+          <button type="button" title="Copy coordinates" aria-label="Copy coordinates"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 8h12v12H8zM16 8V4H4v12h4"/></svg></button>
+        </span>
+      </div>
       <small role="status"></small>
       <div class="iw-map" hidden>
         <div class="iw-surface" tabindex="0" aria-label="Map. Drag or use arrows to pan, plus or minus to zoom, Enter to select center."><div class="iw-tiles"></div><span class="iw-pin" hidden></span></div>
@@ -53,85 +55,105 @@
       </div></div>`;
     const get = selector => container.querySelector(selector);
     const choices = get('.iw-choices'), status = get('small'), output = get('.iw-coordinates');
-    const online = get('.iw-online');
-    let lookupTimer;
-    const [search, toggle] = get('.iw-actions').querySelectorAll('button');
-    const map = get('.iw-map');
+    const toggle = get('.iw-actions button'), map = get('.iw-map'), copy = get('.iw-position button');
     const events = new AbortController();
-    let point = coords(seedCoords), value = input.value, generation = 0, view;
-    const hint = 'Search sends this text to Photon. Opening the map loads OpenStreetMap tiles; selecting a point sends coordinates to Photon.';
-
-    function refresh() {
-      const query = normalize(input.value);
-      const local = presets();
-      const matches = local.filter(label => normalize(label).includes(query)).map(label => ({label}));
-      search.disabled = !query || local.some(label => normalize(label) === query);
-      if (!search.disabled) {
-        const results = cache.get(query) || [...cache.values()].flat().filter(item => normalize(item.label).includes(query));
-        const seen = new Set(local.map(normalize));
-        for (const item of results) {
-          if (!seen.has(normalize(item.label))) matches.push(item);
-          seen.add(normalize(item.label));
-        }
-      }
-      choices.replaceChildren(...matches.slice(0, 10).map(item => {
-        const button = document.createElement('button');
-        button.type = 'button';
-        button.textContent = item.label;
-        button.onclick = () => {
-          select(item.label, coords(item));
-          if (point) { if (map.hidden) toggle.click(); view?.center(point); }
-        };
-        return button;
-      }));
-      output.value = point ? format(point) : '';
-      status.textContent = hint;
+    const listen = (type, handler) => input.addEventListener(type, handler, {signal: events.signal});
+    const hint = 'Address suggestions use Photon. Map tiles use OpenStreetMap.';
+    input.placeholder = 'Address, preset or latitude, longitude';
+    input.setAttribute('role', 'combobox');
+    input.setAttribute('aria-controls', choices.id);
+    input.setAttribute('aria-autocomplete', 'list');
+    let point = coords(seedCoords), value = input.value, generation = 0, view, lookupTimer, active = -1;
+    function close() {
+      choices.hidden = true; active = -1;
+      input.setAttribute('aria-expanded', 'false'); input.removeAttribute('aria-activedescendant');
+    }
+    function positionLabel() {
+      get('.iw-position').hidden = !point;
+      output.textContent = point ? format(point) : '';
       view?.mark(point);
     }
+    function showMap() {
+      map.hidden = false;
+      toggle.textContent = 'Hide map'; toggle.setAttribute('aria-expanded', 'true');
+      view ??= createMap(map, point, pick);
+      if (point) view.center(point);
+    }
     function select(label, position) {
-      generation++;
-      input.value = value = label;
-      point = position;
-      refresh();
+      clearTimeout(lookupTimer); generation++; close();
+      input.value = value = label; point = position;
+      positionLabel(); status.textContent = hint;
       input.dispatchEvent(new Event('input', { bubbles: true }));
       input.dispatchEvent(new Event('change', { bubbles: true }));
     }
+    function suggest() {
+      close(); choices.replaceChildren();
+      const query = normalize(input.value);
+      if (!query || point || document.activeElement !== input) return;
+      const local = presets();
+      const matches = local.filter(label => normalize(label).includes(query)).map(label => ({label}));
+      const seen = new Set(local.map(normalize));
+      for (const item of cache.get(query) || [...cache.values()].flat().filter(item => normalize(item.label).includes(query))) {
+        if (!seen.has(normalize(item.label))) matches.push(item);
+        seen.add(normalize(item.label));
+      }
+      for (const item of matches.slice(0, 10)) {
+        const option = document.createElement('div');
+        option.id = 'place-option-' + choices.childElementCount;
+        option.setAttribute('role', 'option'); option.textContent = item.label;
+        option.onmousedown = event => event.preventDefault();
+        option.onclick = () => { select(item.label, coords(item)); if (point) showMap(); };
+        choices.append(option);
+      }
+      choices.hidden = !choices.childElementCount;
+      input.setAttribute('aria-expanded', String(!choices.hidden));
+    }
+    async function search(query, id) {
+      status.textContent = 'Looking up addresses…';
+      try {
+        const results = await lookup({query, lat:null, lon:null});
+        if (id !== generation) return;
+        const items = results.filter(item => valid(item) && typeof item.label === 'string' && item.label.trim());
+        cache.set(normalize(query), items.slice(0,10));
+        if (cache.size > 40) cache.delete(cache.keys().next().value);
+        suggest(); status.textContent = items.length ? hint : 'No places found. Try a city or street address.';
+      } catch { if (generation === id) status.textContent = 'Photon unavailable. You can still type a location.'; }
+    }
     function edit() {
       if (value === input.value) return;
-      generation++;
-      value = input.value;
-      point = null;
-      refresh();
-      schedule();
-    }
-    function schedule() {
-      clearTimeout(lookupTimer);
-      if (online.checked && !search.disabled && normalize(input.value).length >= 3 && !cache.has(normalize(input.value))) {
-        lookupTimer = setTimeout(() => search.click(), 400);
+      value = input.value; generation++; clearTimeout(lookupTimer);
+      point = null; status.textContent = hint;
+      const query = normalize(value);
+      const pair = /^([+-]?\d{1,3}(?:\.\d+)?)\s*,\s*([+-]?\d{1,3}(?:\.\d+)?)$/.exec(query);
+      if (pair) {
+        point = coords({lat: Number(pair[1]), lon: Number(pair[2])});
+        if (point) showMap();
+        else status.textContent = 'Latitude must be between -90 and 90; longitude between -180 and 180.';
+      }
+      positionLabel(); suggest();
+      if (query.length >= 3 && !/^[+\d.,\s-]+$/.test(query) && !query.includes('://') && !query.includes('@') &&
+          !presets().some(label => normalize(label).includes(query)) && !cache.has(query)) {
+        const id = generation;
+        lookupTimer = setTimeout(() => search(value.trim(), id), 350);
       }
     }
-    online.onchange = () => { generation++; schedule(); };
-    input.addEventListener('input', edit, {signal: events.signal});
-    input.addEventListener('change', edit, {signal: events.signal});
-    input.addEventListener('keydown', event => {
-      if (event.key === 'ArrowDown' && choices.firstChild) {
-        event.preventDefault();
-        choices.firstChild.focus();
-      }
-    }, {signal: events.signal});
-    search.onclick = async () => {
-      clearTimeout(lookupTimer);
-      const query = input.value.trim(), id = ++generation;
-      if (search.disabled) return;
-      status.textContent = 'Searching Photon…';
-      try {
-        const items = (await lookup({query, lat: null, lon: null})).filter(item => valid(item) && typeof item.label === 'string' && item.label.trim());
-        if (generation !== id) return;
-        cache.set(normalize(query), items.slice(0, 10));
-        if (cache.size > 40) cache.delete(cache.keys().next().value);
-        refresh();
-        if (!items.length) status.textContent = 'No places found. Try a city or street address.';
-      } catch { if (generation === id) status.textContent = 'Photon unavailable. You can still type a location.'; }
+    listen('input', edit); listen('change', edit); listen('focus', suggest); listen('blur', close);
+    listen('keydown', event => {
+      if (choices.hidden) return;
+      if (event.key === 'Escape') {event.preventDefault(); close(); return;}
+      if (event.key === 'Enter' && active >= 0) {event.preventDefault(); choices.children[active].click(); return;}
+      if (!['ArrowDown','ArrowUp'].includes(event.key)) return;
+      event.preventDefault();
+      const count = choices.childElementCount;
+      active = active < 0 ? (event.key === 'ArrowDown' ? 0 : count - 1) : (active + (event.key === 'ArrowDown' ? 1 : -1) + count) % count;
+      [...choices.children].forEach((el,i) => el.setAttribute('aria-selected', String(i === active)));
+      input.setAttribute('aria-activedescendant', choices.children[active].id);
+      choices.children[active].scrollIntoView({block:'nearest'});
+    });
+    copy.onclick = async () => {
+      if (!point) return;
+      try { await window.__TAURI__.core.invoke('draft_clipboard', {text:format(point)}); status.textContent = 'Coordinates copied.'; }
+      catch { status.textContent = 'Could not copy coordinates.'; }
     };
     async function pick(position) {
       select(format(position), position);
@@ -145,12 +167,10 @@
       if (generation === id) status.textContent = 'No address available. Using coordinates.';
     }
     toggle.onclick = () => {
-      map.hidden = !map.hidden;
-      toggle.textContent = map.hidden ? 'Show map' : 'Hide map';
-      toggle.setAttribute('aria-expanded', String(!map.hidden));
-      if (!map.hidden) view ??= createMap(map, point, pick);
+      if (map.hidden) return showMap();
+      map.hidden = true; toggle.textContent = 'Show map'; toggle.setAttribute('aria-expanded', 'false');
     };
-    refresh();
+    close(); positionLabel(); status.textContent = hint;
     const controller = {
       coordinates: () => input.value === value ? coords(point) : null,
       dispose() {
@@ -223,6 +243,19 @@
     const [plus, minus] = map.querySelectorAll('button');
     plus.onclick = () => scale(1);
     minus.onclick = () => scale(-1);
+    let lastWheel = -Infinity;
+    surface.addEventListener('wheel', event => {
+      if (!event.deltaY) return;
+      event.preventDefault();
+      if (event.timeStamp - lastWheel < 90) return;
+      lastWheel = event.timeStamp;
+      const rect = surface.getBoundingClientRect();
+      const dx = event.clientX - rect.left - rect.width / 2, dy = event.clientY - rect.top - rect.height / 2;
+      center = offset(dx, dy);
+      zoom = clamp(zoom - Math.sign(event.deltaY), 1, 19);
+      center = offset(-dx, -dy);
+      render();
+    }, {passive:false});
     surface.onkeydown = event => {
       const actions = {ArrowLeft: () => pan(-60, 0), ArrowRight: () => pan(60, 0), ArrowUp: () => pan(0, -60), ArrowDown: () => pan(0, 60), '+': () => scale(1), '-': () => scale(-1), Enter: () => choose(center)};
       if (Object.hasOwn(actions, event.key)) {

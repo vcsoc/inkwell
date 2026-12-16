@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.2.9
+
+- Automatically suggest locations and presets while typing. Accept latitude and longitude in Location, show a copyable coordinate label and zoom the map with the mouse wheel.
+- Flatten the calendar editor with soft focus outlines.
+
 ## 0.2.8
 
 - Add start/end hour and minute menus, monthly date and ordinal weekday repeats, and a wider event editor.

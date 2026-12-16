@@ -852,7 +852,8 @@ window.InkwellCalendar = (() => {
         const { title, location, notes, start, end } = Object.fromEntries(new FormData(form));
         const point = locations?.coordinates();
         const coords = point && `${point.lat.toFixed(6)}, ${point.lon.toFixed(6)}`;
-        const place = coords && coords !== location ? [location, coords].filter(Boolean).join(' · ') : location;
+        const coordinateOnly = /^\s*[+-]?[\d.]+\s*,\s*[+-]?[\d.]+\s*$/.test(location);
+        const place = !coords ? location : coordinateOnly ? coords : [location, coords].filter(Boolean).join(' · ');
         if (place.length > 500) { feedback.textContent = 'Shorten the location to include the map coordinates.'; return; }
         const fields = { title, location: place, notes, start, end, all_day: allDay.checked,
           color: input.default_color.checked ? '' : colorValue(input.color.value) ?? '' };
