@@ -41,6 +41,7 @@ pub enum OutlookMailAction {
     Copy { ids: Vec<i64>, folder_id: i64 },
     Archive { ids: Vec<i64> },
     Junk { ids: Vec<i64> },
+    NotJunk { ids: Vec<i64> },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -69,6 +70,7 @@ pub struct OutlookMailReport {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Operation {
     Read(bool),
+    NotJunk,
     FolderRead { starred: bool },
     Flag(bool),
     Category(ReservedCategory, bool),
@@ -126,6 +128,7 @@ impl OutlookMailAction {
                     copy: false,
                 },
             ),
+            NotJunk { ids } => (ids, Operation::NotJunk),
             Junk { ids } => (
                 ids,
                 Operation::Folder {
@@ -659,6 +662,41 @@ fn apply_one(
             "Left unread because a read receipt was requested or Microsoft could not rule one out.",
         ));
     }
+    // Resolve each message separately: a selection can span rules and accounts.
+    let restored;
+    let (operation, destination) = if operation == Operation::NotJunk {
+        let junk = get_target(request, Target::Known("junkemail"), None)?;
+        if parent != junk {
+            return Err(Failure::failed(
+                "This message is no longer in Outlook Junk. Refresh before retrying.",
+            ));
+        }
+        let target = match crate::mail_rules::restore_destination(db, &row.email, row.id)
+            .map_err(|_| Failure::failed(WORKSPACE))?
+        {
+            Some(OutlookMailAction::Move { folder_id, .. }) => Target::Cached(folder_id),
+            Some(OutlookMailAction::Archive { .. }) => Target::Known("archive"),
+            _ => Target::Known("inbox"),
+        };
+        restored = if let Target::Cached(id) = target {
+            let f = folder(db, id).map_err(Failure::failed)?;
+            if f.account != row.account || f.remote == junk {
+                return Err(Failure::failed(DESTINATION));
+            }
+            Some(f)
+        } else {
+            None
+        };
+        (
+            Operation::Folder {
+                target,
+                copy: false,
+            },
+            restored.as_ref(),
+        )
+    } else {
+        (operation, destination)
+    };
     let target = match operation {
         Operation::Folder { target, .. } => Some(get_target(request, target, destination)?),
         Operation::Delete => {
@@ -679,6 +717,7 @@ fn apply_one(
         .map_err(|_| Failure::failed(WORKSPACE))?;
     recheck(&tx, row, destination)?;
     let update = match operation {
+        Operation::NotJunk => unreachable!("resolved before delivery"),
         Operation::Read(_) | Operation::FolderRead { .. } => {
             if let Operation::FolderRead { starred } = operation {
                 let still_selected: bool = tx
@@ -1556,6 +1595,57 @@ mod tests {
             assert_eq!(report.items[0].status, OutlookMailStatus::Synchronized);
             let state = fields(&path);
             assert_eq!((state.3.as_str(), state.4), (placement, folder_id));
+        }
+    }
+
+    #[test]
+    fn not_junk_checks_provider_and_restores_to_inbox_or_rule_folder() {
+        for use_rule in [false, true] {
+            let (_temp, path) = workspace();
+            let db = Connection::open(&path).unwrap();
+            db.execute(
+                "UPDATE messages SET folder='remote',remote_folder_id=11 WHERE id=4",
+                [],
+            )
+            .unwrap();
+            if use_rule {
+                db.execute_batch("ALTER TABLE messages ADD COLUMN sender TEXT DEFAULT 'billing@example.test'; ALTER TABLE messages ADD COLUMN subject TEXT DEFAULT 'Invoice'; ALTER TABLE messages ADD COLUMN body TEXT DEFAULT ''; ALTER TABLE messages ADD COLUMN recipient TEXT DEFAULT '';").unwrap();
+                let rule=serde_json::from_value(json!({"id":null,"revision":0,"name":"Bills","account":"one@example.test","field":"subject","contains":"invoice","action":"move","destination":9,"enabled":true})).unwrap();
+                crate::mail_rules::manage(&path, "save", Some(rule)).unwrap();
+            }
+            let (route, target, placement, folder_id) = if use_rule {
+                ("/v1.0/me/mailFolders/other%2F+==", "other/+==", "remote", 9)
+            } else {
+                ("/v1.0/me/mailFolders/inbox", "InboxID", "inbox", 7)
+            };
+            let report = perform(
+                &path,
+                OutlookMailAction::NotJunk { ids: vec![4] },
+                [
+                    get_message("JunkID"),
+                    get_folder("/v1.0/me/mailFolders/junkemail", "JunkID"),
+                    get_folder(route, target),
+                    (
+                        Method::POST,
+                        "/v1.0/me/messages/row%2F+==/move",
+                        Some(json!({"destinationId":target})),
+                        201,
+                        Ok(json!({"id":"row/+==","parentFolderId":target})),
+                    ),
+                ],
+            );
+            assert_eq!(report.synchronized, 1);
+            let state = fields(&path);
+            assert_eq!((state.3.as_str(), state.4), (placement, Some(folder_id)));
+            let stale = perform(
+                &path,
+                OutlookMailAction::NotJunk { ids: vec![4] },
+                [
+                    get_message(target),
+                    get_folder("/v1.0/me/mailFolders/junkemail", "JunkID"),
+                ],
+            );
+            assert_eq!(stale.synchronized, 0);
         }
     }
 

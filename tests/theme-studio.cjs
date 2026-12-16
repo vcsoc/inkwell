@@ -60,7 +60,7 @@ const path = require('node:path');
         if (name === 'delete_contact') { contacts = []; return; }
         if (name === 'folders') return [{ key: 'inbox', label: 'Inbox' }];
         if (name === 'workspace_results') return { contacts: [{ title: 'Contact result', detail: 'fixture@example.test', target: '1' }], events: [{ title: 'Calendar result', detail: 'Library', target: '2026-01-03' }], folders: [{ title: 'Inbox folder', detail: '', target: 'inbox' }] };
-        if (name === 'messages') { window.searchFixture = args; return { rows: [{ id: 1, subject: 'Fixture message', sender: 'Fixture Sender <sender@example.test>', date: '2026-01-01', has_attachments: true, unread: true, outlook_account: 'you@example.test' }, { id: 2, subject: 'Second message', sender: 'sender@example.test', date: '2026-01-01', unread: true, outlook_account: 'you@example.test' }, { id: 3, subject: 'Plain fixture', sender: 'test@example.test', date: '2026-01-01' }], more: false }; }
+        if (name === 'messages') { window.searchFixture = args; return { rows: [{ id: 1, subject: 'Fixture message', sender: 'Fixture Sender <sender@example.test>', date: '2026-01-01', has_attachments: true, in_junk: window.quickFixture?.action === 'junk', unread: true, outlook_account: 'you@example.test' }, { id: 2, subject: 'Second message', sender: 'sender@example.test', date: '2026-01-01', unread: true, outlook_account: 'you@example.test' }, { id: 3, subject: 'Plain fixture', sender: 'test@example.test', date: '2026-01-01' }], more: false }; }
         if (name === 'export_theme') { window.exportFixture = args; return true; }
         return [];
       } } };
@@ -369,6 +369,13 @@ const path = require('node:path');
     assert.equal(await junk.getAttribute('title'), 'Mark as junk');
     await junk.click();
     await page.waitForFunction(() => window.quickFixture?.action === 'junk');
+    const restore = firstCard.getByRole('button', { name: 'Mark as not junk' });
+    await restore.waitFor();
+    assert.equal(await restore.getAttribute('aria-pressed'), 'true');
+    await firstCard.locator('.mail-row').click({ button: 'right' });
+    await page.getByRole('menuitem', { name: 'Mark as not junk', exact: true }).click();
+    await page.waitForFunction(() => window.quickFixture?.action === 'not_junk');
+    await junk.waitFor();
     await firstCard.getByRole('button', { name: 'Flag email' }).click();
     await page.waitForFunction(() => window.quickFixture?.action === 'set_flagged' && window.quickFixture.flagged);
     await page.locator('#search').focus();

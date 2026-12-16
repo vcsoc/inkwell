@@ -217,6 +217,7 @@ pub struct MessageRow {
     pub local: bool,
     pub outlook_account: Option<String>,
     pub in_trash: bool,
+    pub in_junk: bool,
     pub thread: Option<String>,
     pub thread_count: usize,
     pub thread_unread: usize,
@@ -475,7 +476,7 @@ impl Workspace {
             "0"
         };
         let columns = format!(
-            "id,sender,subject,date,unread,starred,{attachment_status},({local}),{outlook},(folder='trash' OR EXISTS(SELECT 1 FROM remote_folders WHERE id=messages.remote_folder_id AND well_known='deleteditems')),{flagged},{pinned} AS preview_pinned"
+            "id,sender,subject,date,unread,starred,{attachment_status},({local}),{outlook},(folder='trash' OR EXISTS(SELECT 1 FROM remote_folders WHERE id=messages.remote_folder_id AND well_known='deleteditems')),{flagged},{pinned} AS preview_pinned, EXISTS(SELECT 1 FROM remote_folders f WHERE f.id=messages.remote_folder_id AND f.well_known='junkemail') AS in_junk"
         );
         let sort = match filters.grouping.as_deref() {
             Some("sender-asc") => {
@@ -515,9 +516,10 @@ impl Workspace {
                 in_trash: row.get(9)?,
                 flagged: row.get(10)?,
                 pinned: row.get(11)?,
-                thread: row.get(12)?,
-                thread_count: row.get::<_, i64>(13)? as usize,
-                thread_unread: row.get::<_, i64>(14)? as usize,
+                in_junk: row.get(12)?,
+                thread: row.get(13)?,
+                thread_count: row.get::<_, i64>(14)? as usize,
+                thread_unread: row.get::<_, i64>(15)? as usize,
             })
         };
         let mut rows: Vec<MessageRow> = statement

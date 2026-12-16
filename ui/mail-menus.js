@@ -260,6 +260,7 @@
           if (item.icon) {
             el.setAttribute('aria-label', item.label);
             el.append(svg(item.icon));
+            if (item.icon === 'junk' && item.label === 'Mark as not junk') el.classList.add('junk-active');
           }
           if (item.checked) el.append(svg('check'));
           if (item.arrow) el.append(svg('arrow'));
@@ -407,11 +408,11 @@
         const again = a.moveAgain && typeof a.moveAgain === 'object' ? a.moveAgain : null;
         const quick = (label, handler, fallback, icon) => action(label, handler, fallback, { icon });
         const mark = [action('As Read', a.markRead, providerUnsupported), action('As Unread', a.markUnread, providerUnsupported),
-          action(message.starred ? 'Remove Star' : 'Add Star', a.star, providerUnsupported), action('As Junk', a.junk, providerUnsupported)];
+          action(message.starred ? 'Remove Star' : 'Add Star', a.star, providerUnsupported), action(message.in_junk ? 'As Not Junk' : 'As Junk', a.junk, providerUnsupported)];
         return [
           [quick(message.unread ? 'Mark as Read' : 'Mark as Unread', message.unread ? a.markRead : a.markUnread, providerUnsupported, 'read'),
             quick('Reply', a.reply, unavailable, 'reply'), quick('Archive', a.archive, providerUnsupported, 'archive'),
-            quick('Mark as Junk', a.junk, providerUnsupported, 'junk'), quick('Delete', a.delete, providerUnsupported, 'delete')],
+            quick(message.in_junk ? 'Mark as not junk' : 'Mark as Junk', a.junk, providerUnsupported, 'junk'), quick('Delete', a.delete, providerUnsupported, 'delete')],
           [submenu('Open', [action('Open Message', a.open), action('Open in New Tab', a.openTab), action('Open in New Window', a.openWindow, 'Separate Inkwell windows are not available.')]),
             submenu('Reply', [action('Reply to Sender', a.reply), action('Reply All', a.replyAll, 'The original recipient list is not available.')]),
             submenu('Forward and Redirect', [action('Forward', a.forward), action('Redirect', a.redirect, 'Inkwell cannot redirect mail through the provider.')]),

@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.12
+
+- Highlight Outlook Junk messages and restore them from the row, menu or bulk selection to Inbox or a matching filing destination.
+
 ## 0.2.11
 
 - Widen the Assistant reader drawer and free up board space by placing analysis controls inline with the toolbar, with progress directly underneath.

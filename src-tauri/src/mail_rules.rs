@@ -175,6 +175,29 @@ fn read_rules(db: &Connection) -> rusqlite::Result<Vec<Rule>> {
 fn valid_target(db: &Connection, rule: &Rule) -> rusqlite::Result<bool> {
     db.query_row("SELECT count(*)=1 FROM accounts a WHERE a.provider='microsoft' AND a.email=?1 AND (?2 IS NULL OR EXISTS (SELECT 1 FROM remote_folders f WHERE f.id=?2 AND f.account_id=a.id AND coalesce(f.well_known,'') NOT IN ('inbox','drafts','outbox')))", params![rule.account,rule.destination], |r|r.get(0))
 }
+/// A manual not-junk decision overrides junk rules. Only filing rules choose a destination.
+pub fn restore_destination(
+    db: &Connection,
+    account: &str,
+    id: i64,
+) -> rusqlite::Result<Option<OutlookMailAction>> {
+    let rules = read_rules(db)?;
+    if rules.is_empty() {
+        return Ok(None);
+    }
+    db.query_row("SELECT id,remote_key,sender,subject,body,recipient FROM messages WHERE id=?", [id], |row| {
+        for rule in &rules {
+            if !rule.enabled || rule.account != account || !matches!(rule.action.as_str(), "move" | "archive") || !rule.matches(row)? { continue; }
+            if !valid_target(db, rule)? { continue; }
+            if let Some(dest) = rule.destination {
+                let unsafe_folder:bool = db.query_row("SELECT well_known IN ('junkemail','deleteditems') FROM remote_folders WHERE id=?", [dest], |r|r.get(0))?;
+                if unsafe_folder { continue; }
+            }
+            return Ok(rule.operation(id));
+        }
+        Ok(None)
+    })
+}
 impl Rule {
     // Both rule queries project the four condition fields in the same order.
     fn matches(&self, row: &rusqlite::Row<'_>) -> rusqlite::Result<bool> {

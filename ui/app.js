@@ -331,7 +331,8 @@ function bulkCommands() {
     commands.push({ label, run: blocked || reason || (() => applyBulk({ action, ids, ...fields }, outlook)) });
   }
   add('Archive', outlook ? 'archive' : 'move', outlook ? {} : { folder: 'archive' }, local && !outsideTrash ? 'Restore local mail before archiving.' : '');
-  add('Mark as junk', 'junk', {}, outlook ? '' : 'Junk requires an Outlook mailbox.');
+  const junk = items.every(item => item.in_junk);
+  add(junk ? 'Mark as not junk' : 'Mark as junk', junk ? 'not_junk' : 'junk', {}, !outlook ? 'Junk requires an Outlook mailbox.' : !junk && items.some(item => item.in_junk) ? 'Select junk and non-junk messages separately.' : '');
   add('Mark as read', 'set_read', { read: true });
   add('Mark as unread', 'set_read', { read: false });
   add(items.every(item => item.flagged) ? 'Clear flags' : 'Flag', 'set_flagged', { flagged: !items.every(item => item.flagged) });
@@ -527,7 +528,7 @@ function mailRow(data, changeCategory = null) {
     if (pressed != null) control.setAttribute('aria-pressed', String(Boolean(pressed)));
     actions.append(control);
   }
-  quick('Mark as junk', 'junk', () => messageActions(data, row).junk?.());
+  quick(data.in_junk ? 'Mark as not junk' : 'Mark as junk', 'junk', () => messageActions(data, row).junk?.(), Boolean(data.in_junk));
   if (!data.outlook_account) {
     actions.lastElementChild.disabled = true;
     actions.lastElementChild.title = 'Mark as junk requires an Outlook mailbox';
@@ -1014,7 +1015,7 @@ function messageActions(data, row) {
       const result = report.items?.[0];
       if (result?.status !== 'synchronized') throw new Error(result?.message || 'Outlook did not confirm this change. Refresh before retrying.');
       if (state.reader === readerTicket && state.navigation === navigationTicket && state.list === listTicket) {
-        if (['move', 'trash', 'archive', 'junk', 'permanently_delete'].includes(action)) clearReader();
+        if (['move', 'trash', 'archive', 'junk', 'not_junk', 'permanently_delete'].includes(action)) clearReader();
         await refresh();
       } else await refreshFolderBadges();
       reportOperation('Change synchronized with Outlook.');
@@ -1061,7 +1062,7 @@ function messageActions(data, row) {
     pin: connected ? outlook('set_pinned', { pinned: !data.pinned }) : data.local ? update('set_pinned', { pinned: !data.pinned }) : null,
     flag: connected ? outlook('set_flagged', { flagged: !data.flagged }) : data.local ? update('set_flagged', { flagged: !data.flagged }) : null,
     archive: connected ? outlook('archive') : data.local ? update('move', { folder: 'archive' }) : null,
-    junk: connected ? outlook('junk') : null,
+    junk: connected ? outlook(data.in_junk ? 'not_junk' : 'junk') : null,
     delete: connected ? (data.in_trash ? async () => {
       if (wholeThread || window.confirm('Permanently delete this email from Outlook? This cannot be undone.')) await outlook('permanently_delete', { confirmed: true })();
     } : outlook('trash')) : data.local && !data.in_trash ? update('move', { folder: 'trash' }) : null,
