@@ -98,6 +98,7 @@ impl std::error::Error for SyncError {}
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
 pub struct SyncReport {
     pub inserted: usize,
+    pub updated: usize,
     pub pages: usize,
     /// A continuation exists for this folder's current delta round.
     pub more_available: bool,
@@ -950,6 +951,8 @@ fn recheck(db: &Connection, selection: Selection) -> Result<Snapshot, SyncError>
 
 #[derive(Deserialize)]
 struct Page {
+    #[serde(skip)]
+    reads: Vec<(String, bool)>,
     value: Vec<serde_json::Value>,
     #[serde(rename = "@odata.nextLink")]
     next: Option<String>,
@@ -1276,6 +1279,22 @@ fn parse_page(bytes: &[u8], delta: bool) -> Result<(Page, Vec<GraphMessage>), Sy
             }
             continue;
         }
+        // Drafts can have unfinished addresses or missing bodies. They are not imported.
+        if value.get("isDraft").and_then(|v| v.as_bool()) == Some(true) {
+            continue;
+        }
+        // Graph emits sparse read-state notifications alongside full delta items.
+        if delta
+            && let Some(read) = value.get("isRead").and_then(|v| v.as_bool())
+            && value.as_object().is_some_and(|fields| {
+                fields
+                    .keys()
+                    .all(|k| k.starts_with('@') || k == "id" || k == "isRead")
+            })
+        {
+            page.reads.push((id.to_owned(), read));
+            continue;
+        }
         if seen.insert(id.to_owned()) {
             let message: GraphMessage =
                 serde_json::from_value(value).map_err(|_| SyncError::InvalidPage)?;
@@ -1380,7 +1399,7 @@ fn delta_step(
             pages: 1,
             more_available,
         },
-        Some((&next, &history)),
+        Some((&next, &history, &page.reads)),
     )
 }
 
@@ -1607,7 +1626,7 @@ fn apply_page(
     db: &mut Connection,
     expected: &Snapshot,
     batch: Batch,
-    checkpoint: Option<(&Url, &[u8])>,
+    checkpoint: Option<(&Url, &[u8], &[(String, bool)])>,
 ) -> Result<SyncReport, SyncError> {
     register_keys(db)?;
     let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -1619,13 +1638,15 @@ fn apply_page(
         pages: batch.pages,
         more_available: batch.more_available,
         inserted: 0,
+        updated: 0,
     };
-    if let Some((next, history)) = checkpoint {
+    let reads = checkpoint.map_or(&[][..], |(_, _, reads)| reads);
+    if let Some((next, history, _)) = checkpoint {
         tx.execute("INSERT INTO native_outlook_delta(account_id,email,client_id,remote_id,url,history) VALUES (?,?,?,?,?,?)
                     ON CONFLICT(account_id,email,client_id,remote_id) DO UPDATE SET url=excluded.url, history=excluded.history",
             params![expected.account.account_id, expected.account.email, expected.account.client_id, expected.folder.remote_id, next.as_str(), history])?;
     }
-    if batch.messages.is_empty() {
+    if batch.messages.is_empty() && reads.is_empty() {
         tx.commit()?;
         return Ok(report);
     }
@@ -1640,6 +1661,7 @@ fn apply_page(
             .messages
             .iter()
             .map(|message| message.id.as_str())
+            .chain(reads.iter().map(|(id, _)| id.as_str()))
             .collect();
         let mut result = HashSet::new();
         let mut jobs = stmt.query([expected.account.account_id])?;
@@ -1722,6 +1744,13 @@ fn apply_page(
             }
         }
     }
+    for (id, read) in reads {
+        if blocked.contains(id) {
+            continue;
+        }
+        let account = expected.account.account_id;
+        report.updated += tx.execute("UPDATE messages SET unread=?1 WHERE remote_key=?2 AND account_id=?3 AND unread!=?1 AND draft_key IS NULL AND demo=0 AND folder!='drafts' AND NOT EXISTS(SELECT 1 FROM provider_jobs j WHERE j.resource_type='mail' AND j.resource_id=messages.id AND j.state NOT IN ('done','cancelled'))",params![!*read,format!("{account}:graph:{id}"),account])?;
+    }
     if last_id > before_insert && expected.folder.placement() == "inbox" {
         crate::mail_rules::enqueue(&tx, &expected.account.email, before_insert + 1, last_id)?;
     }
@@ -1734,6 +1763,32 @@ mod tests {
     use super::*;
     use serde_json::{Value, json};
     use std::collections::VecDeque;
+
+    #[test]
+    fn sparse_read_changes_and_incomplete_drafts_do_not_block_delta() {
+        let mut db = Connection::open_in_memory().unwrap();
+        schema(&db);
+        prepare_delta(&db).unwrap();
+        let selection = Selection::Inbox(1);
+        let delta =
+            format!("{GRAPH}/v1.0/me/mailFolders/cached-inbox/messages/delta?$deltatoken=next");
+        let page = json!({"value":[message("first"),message("pending"),
+            {"id":"unfinished","isDraft":true,"from":{"emailAddress":{}}},
+            {"id":"first","@odata.type":"#microsoft.graph.message","isRead":true},
+            {"id":"unknown","isRead":true}],"@odata.deltaLink":delta});
+        let report = fixture_delta(&mut db, selection, |_| {}, Ok(page)).unwrap();
+        assert_eq!((report.inserted, report.updated), (2, 1));
+        db.execute_batch(r#"INSERT INTO provider_jobs VALUES(1,1,'mail',2,'read','{"remote_id":"pending"}','pending')"#).unwrap();
+        let report=fixture_delta(&mut db,selection, |url|assert_eq!(url.as_str(),delta),Ok(json!({"value":[{"id":"first","isRead":false},{"id":"pending","isRead":true}],"@odata.deltaLink":delta}))).unwrap();
+        assert_eq!((report.inserted, report.updated), (0, 1));
+        assert_eq!(
+            db.query_row("SELECT sum(unread) FROM messages", [], |r| r
+                .get::<_, i64>(0))
+                .unwrap(),
+            2
+        );
+        assert!(parse_page(br#"{"value":[{"id":"x","isRead":"bad"}]}"#, true).is_err());
+    }
 
     const NEXT: &str =
         "https://graph.microsoft.com/v1.0/me/mailFolders/cached-inbox/messages?$skiptoken=";
@@ -2383,6 +2438,7 @@ mod tests {
             first,
             SyncReport {
                 inserted: 1,
+                updated: 0,
                 pages: 2,
                 more_available: false
             }
@@ -2465,11 +2521,13 @@ mod tests {
             [
                 SyncReport {
                     inserted: 1,
+                    updated: 0,
                     pages: 1,
                     more_available: true
                 },
                 SyncReport {
                     inserted: 1,
+                    updated: 0,
                     pages: 1,
                     more_available: false
                 },
@@ -2833,6 +2891,7 @@ mod tests {
             SyncReport {
                 pages: 1,
                 inserted: 1,
+                updated: 0,
                 more_available: true
             }
         );
@@ -2850,6 +2909,7 @@ mod tests {
             SyncReport {
                 pages: 1,
                 inserted: 0,
+                updated: 0,
                 more_available: false
             }
         );

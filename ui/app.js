@@ -1396,10 +1396,11 @@ function showInboxJob(job) {
       ? `${label}: ${counts}. Background sync will continue.` : `${label} sync pass complete: ${counts}.`);
   // Do not interrupt reading or reset a scrolled list during automatic updates.
   const focus = document.activeElement;
-  if (!selectedMail.size && job.total_inserted > renderedSyncTotal && state.view === 'mail' &&
+  const syncChanges = (job.total_inserted || 0) + (job.total_updated || 0);
+  if (!selectedMail.size && syncChanges > renderedSyncTotal && state.view === 'mail' &&
       !document.body.classList.contains('message-open') && $('index').scrollTop === 0 &&
       !$('index').contains(focus) && !$('workspace-sidebar').contains(focus)) {
-    renderedSyncTotal = job.total_inserted;
+    renderedSyncTotal = syncChanges;
     void refresh();
   }
 }

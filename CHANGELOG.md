@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.13
+
+- Keep Outlook delta sync moving through read-only change records and incomplete drafts. Apply read-state updates atomically with the checkpoint, preserving outstanding provider actions.
+
 ## 0.2.12
 
 - Highlight Outlook Junk messages and restore them from the row, menu or bulk selection to Inbox or a matching filing destination.

@@ -232,6 +232,7 @@ struct InboxJob {
     pages: usize,
     inserted: usize,
     total_inserted: usize,
+    total_updated: usize,
     accounts: usize,
     errors: Vec<String>,
     folder_id: Option<i64>,
@@ -265,6 +266,7 @@ fn start_inbox_job(folder_id: Option<i64>) -> Result<InboxJob, String> {
     let job = InboxJob {
         running: true,
         total_inserted: slot.as_ref().map_or(0, |job| job.total_inserted),
+        total_updated: slot.as_ref().map_or(0, |job| job.total_updated),
         folder_id,
         manual: true,
         ..InboxJob::default()
@@ -293,10 +295,12 @@ fn launch_outlook_sync() -> std::io::Result<()> {
                     break;
                 };
                 let request = request.or_else(|| requests.try_recv().ok());
+                let total_updated = slot.as_ref().map_or(0, |job| job.total_updated);
                 let total_inserted = slot.as_ref().map_or(0, |job| job.total_inserted);
                 *slot = Some(InboxJob {
                     running: true,
                     total_inserted,
+                    total_updated,
                     folder_id: request.flatten(),
                     manual: request.is_some(),
                     ..InboxJob::default()
@@ -314,6 +318,7 @@ fn launch_outlook_sync() -> std::io::Result<()> {
                                             job.pages += page.pages;
                                             job.inserted += page.inserted;
                                             job.total_inserted += page.inserted;
+                                            job.total_updated += page.updated;
                                         }
                                         Err(error) => {
                                             let error = error.to_string();
