@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.11
+
+- Widen the Assistant reader drawer and free up board space by placing analysis controls inline with the toolbar, with progress directly underneath.
+
 ## 0.2.10
 
 - Drag Assistant cards between categories or right-click to change category. Align board actions with the date and remove the right and bottom card borders.

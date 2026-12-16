@@ -89,12 +89,15 @@ aside { background: var(--sidebar); color: var(--sidebar-foreground); border-rig
 #rules-list, #assistant-jobs { overflow-wrap: anywhere; }
 #plugins-panel > p, #assistant-page p { max-width: 68ch; line-height: 1.5; }
 #sections [data-view='assistant'] .nav-icon { color: var(--brand-hexagon); }
-.assistant-switch { display: flex; flex-wrap: wrap; gap: 4px; border-bottom: 1px solid var(--border); padding-block: 4px 10px; margin-bottom: 12px; }
+.assistant-switch { display: flex; align-items: center; flex-wrap: wrap; gap: 4px; padding-block: 4px 6px; }
+#analysis-panel { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; min-width: 0; }
+body[data-view='assistant'] #status:empty { display: none; }
+#assistant-page:has(#analysis-panel[hidden]) #analysis-progress { display: none; }
 .assistant-switch button { font-weight: 550; font-size: .89rem; padding: 4px 8px; min-height: 30px; }
 .assistant-switch button[aria-pressed='true'] { box-shadow: inset 0 -2px var(--brand-hexagon); }
 #analysis-status, #analysis-panel .metadata { font-size: .86rem; }
-#analysis-progress { width: 100%; height: 8px; margin-top: 12px; accent-color: var(--brand-hexagon); }
-#analysis-stage { margin-block: 4px; font-variant-numeric: tabular-nums; }
+#analysis-progress { display: block; width: 100%; height: 6px; margin: 0 0 8px; accent-color: var(--brand-hexagon); }
+#analysis-stage { font-variant-numeric: tabular-nums; }
 #classification-settings, #classification-conditions, #classification-settings label { display: grid; gap: 8px; min-width: 0; }
 #classification-settings { border-top: 1px solid var(--border); margin-top: 1rem; padding-block: 12px; }
 #classification-settings :is(p, h3) { margin: 4px 0; }
@@ -132,7 +135,7 @@ aside { background: var(--sidebar); color: var(--sidebar-foreground); border-rig
 #board-reader #reader { display: block; flex: 1; }
 #board-reader .back { display: none; }
 #close-board-reader { align-self: end; margin: 8px 12px 0; }
-#board-reader[open][data-mode='drawer'] { margin: 0 0 0 auto; height: 100dvh; width: min(760px, 94vw); border-radius: 0; }
+#board-reader[open][data-mode='drawer'] { margin: 0 0 0 auto; height: 100dvh; width: min(860px, 94vw); border-radius: 0; }
 @media (prefers-reduced-motion: no-preference) { #board-reader[open][data-mode='drawer'] { animation: enter-reader .2s ease-out; } }
 @keyframes enter-reader { from { transform: translateX(100%); } to { transform: translateX(0); } }
 #assistant-monitor { min-height: 22px; padding: 1px 6px; border: 0; color: var(--primary); background: transparent; white-space: nowrap; font-size: inherit; }

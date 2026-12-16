@@ -88,13 +88,13 @@
             <button type="button" id="assistant-layout" aria-label="Switch to board view" title="Switch to board view"></button>
             <button type="button" id="assistant-activity">Unsubscribe activity</button>
             <button type="button" id="assistant-setup">Model</button>
+            <div id="analysis-panel">
+              <button type="button" id="analyze-mail">Analyze inbox</button>
+              <span id="analysis-status" role="status"></span>
+              <span id="analysis-stage" class="metadata" hidden></span>
+            </div>
           </div>
-          <section id="analysis-panel">
-            <div class="theme-actions"><button type="button" id="analyze-mail">Analyze inbox</button><span id="analysis-status" role="status"></span></div>
-            <progress id="analysis-progress" aria-label="Inbox analysis progress" hidden></progress>
-            <p id="analysis-stage" class="metadata" hidden></p>
-            <p class="metadata">Private, on-device suggestions. Categories do not move mail or mark it read.</p>
-          </section>
+          <progress id="analysis-progress" aria-label="Inbox analysis progress" hidden></progress>
           <section id="model-panel" hidden>
         <h2>Inkwell AI Assistant</h2>
         <p>Group your inbox and review newsletter unsubscribe options with a local model. Activation verifies or downloads Qwen3 4B (2.5 GB). Your mail is not sent to an AI service.</p>
