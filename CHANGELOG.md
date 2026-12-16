@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.18
+
+- Compact account switcher, configurable IMAP or POP3 inboxes and optional authenticated SMTP sending over TLS. Removed password length restrictions.
+
 ## 0.2.17
 
 - Open Settings on About, with the installed version, developer credit and GitHub profile.

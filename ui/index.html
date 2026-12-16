@@ -48,7 +48,7 @@
       </form>
       </div>
       <div class="theme-actions" role="group" aria-label="Workspace actions">
-        <button id="accounts-open" class="toolbar-icon" type="button" aria-label="Switch accounts" title="Switch accounts or add Gmail"></button>
+        <button id="accounts-open" class="toolbar-icon" type="button" aria-label="Switch accounts" title="Switch accounts or add a mail provider"></button>
         <select id="search-scope" aria-label="Search scope"><option value="workspace">Workspace</option><option value="all">All mail</option><option value="folder">This folder</option><option value="subfolders">Include subfolders</option></select>
         <button id="new-draft" class="toolbar-icon primary" type="button" aria-label="Compose" title="Compose"></button>
         <button id="sync-inbox" class="toolbar-icon" type="button" aria-label="Sync Outlook Inbox" title="Sync Outlook Inbox: import mail that is not already cached"></button>
@@ -139,22 +139,43 @@
         <button id="accounts-back">Back to workspace</button>
         <div id="accounts-list"></div>
         <button id="accounts-add">+ Add Gmail</button>
+        <button id="accounts-custom">+ Other provider</button>
       </nav>
       <section>
         <form id="gmail-form" hidden>
-          <h1>Connect Gmail</h1>
-          <p>Read your inbox without changing messages or sending read receipts. Use a separate app password for each account.</p>
-          <label>Gmail address<input required type="email" name="address" placeholder="you@gmail.com" autocomplete="off"></label>
-          <label>Google app password<input required type="password" name="secret" autocomplete="off" maxlength="24" placeholder="16 characters"></label>
-          <p>Enable two-step verification first. Never enter your regular password. Inkwell encrypts your app password with your workspace key.</p>
-          <div class="theme-actions"><button type="submit" class="primary">Connect Gmail</button><button type="button" id="gmail-help">Create app password ↗</button></div>
+          <h1 id="connect-heading">Connect Gmail</h1>
+          <label><span id="address-label">Gmail address</span><input required type="email" name="address" autocomplete="off"></label>
+          <label><span id="password-label">Google app password</span><input required type="password" name="secret" autocomplete="off"></label>
+          <p id="gmail-tip">Use a Google app password, not your regular password. Two-step verification is required.</p>
+          <fieldset id="incoming" hidden disabled><legend>Incoming mail</legend>
+            <label>Protocol<select name="protocol"><option value="imap">IMAP</option><option value="pop3">POP3</option></select></label>
+            <label>Security<select name="security"><option value="tls">SSL/TLS</option><option value="starttls">STARTTLS</option></select></label>
+            <label>Incoming server<input name="host" placeholder="imap.example.com" required></label>
+            <label>Port<input type="number" min="1" max="65535" name="port" value="993" required></label>
+            <label>Username<input name="user" placeholder="Defaults to email address"></label>
+          </fieldset>
+          <label><input type="checkbox" name="outgoing"> Enable SMTP sending</label>
+          <fieldset id="outgoing-settings" hidden disabled><legend>Outgoing mail</legend>
+            <label>SMTP server<input name="smtpHost" required></label>
+            <label>SMTP port<input name="smtpPort" type="number" min="1" max="65535" value="587" required></label>
+            <label>SMTP security<select name="smtpSecurity"><option value="starttls">STARTTLS</option><option value="tls">SSL/TLS</option></select></label>
+            <label>SMTP username<input name="smtpUser" placeholder="Defaults to email address"></label>
+            <label>SMTP password<input type="password" name="smtpSecret" autocomplete="off" placeholder="Blank uses incoming password"></label>
+          </fieldset>
+          <p>Use trusted servers only. Credentials are encrypted with your workspace key. Inbox sync leaves messages on the server.</p>
+          <div class="theme-actions"><button type="submit" id="connect-submit" class="primary">Connect Gmail</button><button type="button" id="gmail-help">Create app password ↗</button></div>
         </form>
-        <div id="gmail-tools" class="theme-actions" hidden><strong id="gmail-email"></strong><span>Inbox · Read only</span><button id="gmail-refresh">Refresh</button><button id="gmail-remove">Disconnect</button></div>
+        <div id="gmail-tools" class="theme-actions" hidden><strong id="gmail-email"></strong><span>Inbox</span><button id="smtp-compose" hidden>Compose</button><button id="gmail-refresh">Refresh</button><button id="gmail-remove">Disconnect</button></div>
         <p id="gmail-status" role="status"></p>
         <div id="gmail-mail" hidden><div id="gmail-rows"></div><article id="gmail-reader"></article></div>
         <div id="gmail-pages" class="theme-actions" hidden><button id="gmail-prev">Newer</button><span id="gmail-count"></span><button id="gmail-next">Older</button></div>
       </section>
     </dialog>
+    <dialog id="smtp-dialog"><form id="smtp-form">
+      <h2 id="smtp-from"></h2><label>To<input required type="email" name="recipient"></label>
+      <label>Subject<input name="subject"></label><label>Message<textarea name="body" rows="10" required></textarea></label>
+      <p role="status" id="smtp-result"></p><button type="submit">Send</button> <button type="button" id="smtp-cancel">Cancel</button>
+    </form></dialog>
     <dialog id="board-reader" aria-label="Email preview"><button id="close-board-reader" type="button">Close</button></dialog>
     <dialog id="category-edit" aria-labelledby="category-title">
       <form id="category-form">

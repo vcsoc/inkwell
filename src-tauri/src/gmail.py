@@ -1,6 +1,11 @@
-"""Single read-only Gmail request. JSON over private pipes, never command arguments."""
+"""One provider operation. JSON over private pipes, never command arguments."""
 import email.policy
 import imaplib
+import poplib
+import smtplib
+from contextlib import closing
+from email.message import EmailMessage
+from email.utils import formatdate, make_msgid
 import json
 import re
 import ssl
@@ -83,18 +88,106 @@ def read(client, offset, uid, validity):
     return {'rows': sorted(rows, key=lambda row: -row['uid']), 'total': total, 'validity': stamp}
 
 
-def main():
-    request = json.load(sys.stdin)
-    with imaplib.IMAP4_SSL('imap.gmail.com', ssl_context=ssl.create_default_context(), timeout=20) as client:
+def pop_read(client, request):
+    # Message numbers can change between connections. Resolve by UIDL each time.
+    ids = {key.decode('ascii'): int(num) for num, key in
+           (entry.split() for entry in client.uidl()[1])}
+    uid = request['uid']
+    if uid:
+        if uid not in ids:
+            return {'error': 'Message unavailable. Refresh the inbox.'}
+        raw = b'\r\n'.join(client.retr(ids[uid])[1])
+        text = body(BytesParser(policy=email.policy.default).parsebytes(raw))
+        return {'text': text, 'limited': len(text) == 500000}
+    start = request['offset']
+    rows = []
+    for key in sorted(ids, key=ids.get, reverse=True)[start:start+40]:
         try:
-            client.login(request['email'], request['password'])
-        except imaplib.IMAP4.error:
-            return {'error': 'Google rejected sign-in. Check the Gmail address and app password.'}
-        return read(client, request['offset'], request['uid'], request['validity'])
+            lines = client.top(ids[key], 0)[1]
+        except poplib.error_proto:
+            lines = client.retr(ids[key])[1]
+        msg = BytesParser(policy=email.policy.default).parsebytes(b'\r\n'.join(lines), headersonly=True)
+        rows.append(dict(uid=key, **{k: str(msg.get(k, ''))[:1000] for k in ('from', 'subject', 'date')}))
+    return {'rows': rows, 'total': len(ids)}
+
+
+def endpoint(config):
+    host = config['host'].strip()
+    port = int(config['port'])
+    if not re.fullmatch(r'[a-zA-Z0-9.:-]+', host) or not 1 <= port <= 65535:
+        raise ValueError()
+    if config['security'] not in ('tls', 'starttls'):
+        raise ValueError()
+    return host, port, config['security'] == 'tls'
+
+
+def smtp(request, config, context):
+    host, port, tls = endpoint(config)
+    server = smtplib.SMTP_SSL(host, port, timeout=20, context=context) if tls else smtplib.SMTP(host, port, timeout=20)
+    with closing(server):
+        if not tls:
+            server.starttls(context=context)
+        server.login(config['user'], config['password'])
+        if request['action'] == 'send':
+            draft = request['message']
+            msg = EmailMessage()
+            msg['From'] = request['email']
+            msg['To'] = draft['to']
+            msg['Date'] = formatdate(localtime=True)
+            msg['Message-ID'] = make_msgid()
+            msg['Subject'] = draft['subject']
+            msg.set_content(draft['body'])
+            if len(msg['To'].addresses) != 1 or msg['To'].defects:
+                return {'error': 'Enter one valid recipient.'}
+            server.send_message(msg)
+            return {'sent': True}
+
+
+def run(request):
+    settings = request.get('settings') or {'protocol': 'imap', 'host': 'imap.gmail.com', 'port': 993, 'security': 'tls'}
+    context = ssl.create_default_context()
+    outgoing = settings.get('smtp')
+    if request['action'] == 'send':
+        if not outgoing:
+            return {'error': 'SMTP not configured.'}
+        return smtp(request, outgoing, context)
+    host, port, tls = endpoint(settings)
+    user = settings.get('user') or request['email']
+    password = request['password']
+    if any(c in user + password for c in '\r\n\0'):
+        raise ValueError()
+    if settings['protocol'] == 'pop3':
+        server = poplib.POP3_SSL(host, port, timeout=20, context=context) if tls else poplib.POP3(host, port, timeout=20)
+        with closing(server):
+            if not tls:
+                server.stls(context=context)
+            server.user(user)
+            server.pass_(password)
+            result = pop_read(server, request)
+    elif settings['protocol'] == 'imap':
+        server = imaplib.IMAP4_SSL(host, port, ssl_context=context, timeout=20) if tls else imaplib.IMAP4(host, port, timeout=20)
+        with server:
+            if not tls:
+                server.starttls(ssl_context=context)
+            if 'AUTH=PLAIN' in server.capabilities:
+                server.authenticate('PLAIN', lambda _: ('\0' + user + '\0' + password).encode())
+            else:
+                server.login(server._quote(user), password)
+            result = read(server, request['offset'], request['uid'], request['validity'])
+    else:
+        raise ValueError()
+    if outgoing and request['action'] == 'add':
+        try:
+            smtp(request, outgoing, context)
+        except Exception:
+            return {'error': 'SMTP connection failed. Check outgoing server, TLS and login.'}
+    result['smtp'] = bool(outgoing)
+    return result
 
 
 if __name__ == '__main__':
     try:
-        print(json.dumps(main()))
+        request = json.load(sys.stdin)
+        print(json.dumps(run(request)))
     except Exception:
-        print(json.dumps({'error': 'Could not read Gmail. Check your connection and IMAP access, then retry.'}))
+        print(json.dumps({'error': 'Mail request failed. Check server settings, TLS and credentials. For sends, verify delivery before retrying.'}))

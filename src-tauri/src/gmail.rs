@@ -6,8 +6,8 @@ use std::{
     process::{Command, Stdio},
 };
 
-const STORE: &str = "Could not access saved Gmail accounts.";
-const WORKER: &str = "Gmail reader unavailable. Check the system Python 3 installation.";
+const STORE: &str = "Could not access saved mail accounts.";
+const WORKER: &str = "Mail worker unavailable. Check the system Python 3 installation.";
 
 #[derive(serde::Deserialize)]
 pub struct Request {
@@ -15,9 +15,11 @@ pub struct Request {
     #[serde(default)]
     email: String,
     password: Option<String>,
+    settings: Option<Value>,
+    message: Option<Value>,
     #[serde(default)]
     offset: u32,
-    uid: Option<u32>,
+    uid: Option<Value>,
     validity: Option<u32>,
 }
 
@@ -67,43 +69,49 @@ fn handle(
             .map_err(|_| STORE)?;
         return Ok(json!(accounts));
     }
-    let local = email.strip_suffix("@gmail.com").unwrap_or_default();
-    if local.is_empty()
-        || local.len() > 64
-        || !local
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b == b'.')
-    {
-        return Err("Enter a Gmail address ending in @gmail.com.".into());
+    if !email.contains('@') || email.chars().any(char::is_control) {
+        return Err("Invalid email address.".into());
     }
-    let password = match request.action.as_str() {
+    let profile = match request.action.as_str() {
         "add" => {
-            let p = request.password.unwrap_or_default().replace(' ', "");
-            if p.len() != 16 || !p.bytes().all(|b| b.is_ascii_alphanumeric()) {
-                return Err("Use a 16-character Google app password.".into());
-            }
-            p
+            let password = request.password.ok_or("Password required")?;
+            json!({"email":email,"password":password,"settings":request.settings})
         }
-        "read" => {
+        "read" | "send" => {
             let token: String = db
                 .query_row("SELECT secret FROM gmail WHERE email=?", [&email], |r| {
                     r.get(0)
                 })
                 .map_err(|_| STORE)?;
-            vault.unseal(&token).map_err(|_| STORE)?
+            if let Some(cipher) = token.strip_prefix("v2:") {
+                let saved: Value = serde_json::from_str(&vault.unseal(cipher).map_err(|_| STORE)?)
+                    .map_err(|_| STORE)?;
+                if saved["email"] != email {
+                    return Err(STORE.into());
+                }
+                saved
+            } else {
+                json!({"email":email,"password":vault.unseal(&token).map_err(|_|STORE)?})
+            }
         }
         _ => return Err("Unknown account action.".into()),
     };
-    let data = read(
-        json!({"email":email,"password":password,"offset":request.offset,"uid":request.uid,"validity":request.validity}),
-    )?;
+    let mut payload = profile.clone();
+    payload["offset"] = json!(request.offset);
+    payload["uid"] = json!(request.uid);
+    payload["validity"] = json!(request.validity);
+    payload["action"] = json!(request.action);
+    if request.action == "send" {
+        payload["message"] = request.message.ok_or("Message required")?;
+    }
+    let data = read(payload)?;
     if let Some(error) = data["error"].as_str() {
         return Err(error.into());
     }
     if request.action == "add" {
         db.execute(
             "INSERT INTO gmail VALUES(?,?) ON CONFLICT(email) DO UPDATE SET secret=excluded.secret",
-            params![email, vault.seal(&password)],
+            params![email, format!("v2:{}", vault.seal(&profile.to_string()))],
         )
         .map_err(|_| STORE)?;
     }

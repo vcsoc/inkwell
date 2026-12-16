@@ -35,9 +35,10 @@ const { app } = require('../src-tauri/tauri.conf.json');
             const saved = f.google ||= [];
             if (action === 'list') return saved.slice();
             if (action === 'remove') return f.google = saved.filter(x => x !== email);
-            if (action === 'add') saved.push(email);
+            if (action === 'add') { saved.push(email); f.profile = args.request; }
+            if (action === 'send') { f.sent = args.request.message; return { sent: true }; }
             if (uid) return { text: `Private ${email}` };
-            return { total: 1, validity: 8, rows: [{ uid: 1, from: 'Fixture', subject: email, date: 'Today' }] };
+            return { smtp: !!args.request.settings?.smtp, total: 1, validity: 8, rows: [{ uid: 1, from: 'Fixture', subject: email, date: 'Today' }] };
           }
           case 'folders': return [
             { key: 'inbox', label: 'Inbox' },
@@ -462,6 +463,22 @@ const { app } = require('../src-tauri/tauri.conf.json');
       await page.locator('#gmail-rows button').click();
       await page.locator('#gmail-reader').filter({ hasText: `Private ${address}` }).waitFor();
     }
+    await button('+ Other provider').click();
+    assert.ok((await button('Back to workspace').boundingBox()).height < 50);
+    await page.locator('#gmail-form [name=address]').fill('custom@example.test');
+    await page.locator('#gmail-form [name=secret]').fill(' long password with spaces and punctuation ! ');
+    await page.selectOption('#incoming [name=protocol]', 'pop3');
+    assert.equal(await page.inputValue('#incoming [name=port]'), '995');
+    await page.fill('#incoming [name=host]', 'mail.example.test');
+    await page.check('#gmail-form [name=outgoing]');
+    await page.fill('#gmail-form [name=smtpHost]', 'mail.example.test');
+    await button('Connect account').click();
+    await page.locator('#smtp-compose').click();
+    assert.equal(await page.evaluate(() => window.fixture.profile.settings.smtp.password), ' long password with spaces and punctuation ! ');
+    await page.fill('#smtp-form [name=recipient]', 'test@example.test');
+    await page.fill('#smtp-form textarea', 'Fixture only');
+    await button('Send').click();
+    await page.waitForFunction(() => window.fixture.sent?.body === 'Fixture only');
     await button('first@gmail.com').click();
     assert.equal(await page.locator('#gmail-reader').textContent(), '');
     await button('Back to workspace').click();
