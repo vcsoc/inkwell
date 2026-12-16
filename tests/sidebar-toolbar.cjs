@@ -28,6 +28,15 @@ const { app } = require('../src-tauri/tauri.conf.json');
       window.__TAURI__ = { core: { Channel: class {}, invoke: async (command, args) => {
         const f = window.fixture;
         switch (command) {
+          case 'gmail_account': {
+            const { action, email, uid } = args.request;
+            const saved = f.google ||= [];
+            if (action === 'list') return saved.slice();
+            if (action === 'remove') return f.google = saved.filter(x => x !== email);
+            if (action === 'add') saved.push(email);
+            if (uid) return { text: `Private ${email}` };
+            return { total: 1, validity: 8, rows: [{ uid: 1, from: 'Fixture', subject: email, date: 'Today' }] };
+          }
           case 'folders': return [
             { key: 'inbox', label: 'Inbox' },
             { key: 'local-91', label: 'Projects', account: 'Local folders' },
@@ -438,6 +447,19 @@ const { app } = require('../src-tauri/tauri.conf.json');
     await page.reload();
     await page.waitForFunction(() => document.querySelector('#start-page').getAttribute('aria-pressed') === 'true');
     assert.equal(await page.evaluate(() => localStorage.getItem('inkwell.home')), 'remote:8');
+    await button('Switch accounts').click();
+    for (const address of ['first@gmail.com', 'second@gmail.com']) {
+      await button('+ Add Gmail').click();
+      await page.getByLabel('Gmail address').fill(address);
+      await page.getByLabel('Google app password').fill('aaaa bbbb cccc dddd');
+      await button('Connect Gmail').click();
+      await page.locator('#gmail-rows button').click();
+      await page.locator('#gmail-reader').filter({ hasText: `Private ${address}` }).waitFor();
+    }
+    await button('first@gmail.com').click();
+    assert.equal(await page.locator('#gmail-reader').textContent(), '');
+    await button('Back to workspace').click();
+    assert.equal(await page.locator('#title').textContent(), 'Inbox');
     assert.deepEqual(errors, []);
     console.log('Sidebar and toolbar passed: nested IDs, disclosures, icon rail, sort/reset, Outlook sync and failures.');
   } finally {

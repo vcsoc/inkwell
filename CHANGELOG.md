@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.16
+
+- Switch between the existing workspace and multiple read-only Gmail inboxes with encrypted app passwords.
+
 ## 0.2.15
 
 - Put Overview first with Dashboard and Assistant tabs, selectable Inbox or Assistant startup, and unread and date filters for classified mail.

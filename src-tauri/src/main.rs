@@ -194,6 +194,7 @@ async fn assistant_control(
     .await
     .map_err(|_| "Assistant worker stopped.".to_string())?
 }
+mod gmail;
 mod mail_sync;
 
 #[tauri::command]
@@ -772,6 +773,7 @@ fn main() {
         .invoke_handler(tauri::generate_handler![
             admin::dashboard,
             geocode::geocode,
+            gmail::gmail_account,
             folders,
             mark_folder_read,
             messages,

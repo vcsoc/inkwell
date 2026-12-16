@@ -22,6 +22,8 @@
     <link rel="stylesheet" href="admin.css">
     <script src="admin.js" defer></script>
     <script src="app.js" defer></script>
+    <link rel="stylesheet" href="accounts.css">
+    <script src="accounts.js" defer></script>
   </head>
   <body>
     <div class="workspace-top">
@@ -46,6 +48,7 @@
       </form>
       </div>
       <div class="theme-actions" role="group" aria-label="Workspace actions">
+        <button id="accounts-open" class="toolbar-icon" type="button" aria-label="Switch accounts" title="Switch accounts or add Gmail"></button>
         <select id="search-scope" aria-label="Search scope"><option value="workspace">Workspace</option><option value="all">All mail</option><option value="folder">This folder</option><option value="subfolders">Include subfolders</option></select>
         <button id="new-draft" class="toolbar-icon primary" type="button" aria-label="Compose" title="Compose"></button>
         <button id="sync-inbox" class="toolbar-icon" type="button" aria-label="Sync Outlook Inbox" title="Sync Outlook Inbox: import mail that is not already cached"></button>
@@ -131,6 +134,27 @@
       </section>
       <section id="reader" aria-label="Message reader"><p class="placeholder">Select a message to read it here.</p></section>
     </main>
+    <dialog id="accounts" aria-label="Switch accounts">
+      <nav aria-label="Accounts"><h2>Accounts</h2>
+        <button id="accounts-back">Back to workspace</button>
+        <div id="accounts-list"></div>
+        <button id="accounts-add">+ Add Gmail</button>
+      </nav>
+      <section>
+        <form id="gmail-form" hidden>
+          <h1>Connect Gmail</h1>
+          <p>Read your inbox without changing messages or sending read receipts. Use a separate app password for each account.</p>
+          <label>Gmail address<input required type="email" name="address" placeholder="you@gmail.com" autocomplete="off"></label>
+          <label>Google app password<input required type="password" name="secret" autocomplete="off" maxlength="24" placeholder="16 characters"></label>
+          <p>Enable two-step verification first. Never enter your regular password. Inkwell encrypts your app password with your workspace key.</p>
+          <div class="theme-actions"><button type="submit" class="primary">Connect Gmail</button><button type="button" id="gmail-help">Create app password ↗</button></div>
+        </form>
+        <div id="gmail-tools" class="theme-actions" hidden><strong id="gmail-email"></strong><span>Inbox · Read only</span><button id="gmail-refresh">Refresh</button><button id="gmail-remove">Disconnect</button></div>
+        <p id="gmail-status" role="status"></p>
+        <div id="gmail-mail" hidden><div id="gmail-rows"></div><article id="gmail-reader"></article></div>
+        <div id="gmail-pages" class="theme-actions" hidden><button id="gmail-prev">Newer</button><span id="gmail-count"></span><button id="gmail-next">Older</button></div>
+      </section>
+    </dialog>
     <dialog id="board-reader" aria-label="Email preview"><button id="close-board-reader" type="button">Close</button></dialog>
     <dialog id="category-edit" aria-labelledby="category-title">
       <form id="category-form">
