@@ -358,6 +358,19 @@ body .masthead .toolbar-icon:hover:not(:disabled), body .masthead #mail-sort:hov
 #event-repeat-days { display: flex; flex-wrap: wrap; gap: 4px 10px; min-width: 0; margin: 0; border: 1px solid var(--border); border-radius: var(--radius); }
 #contact-dialog, #draft-dialog, #event-dialog { width: min(420px, calc(100vw - 24px)); background: var(--card); color: var(--foreground); border: 1px solid var(--border); border-radius: var(--radius); }
 #draft-dialog { width: min(620px, calc(100vw - 24px)); }
+#event-dialog { width: min(950px, calc(100vw - 24px)); }
+.event-columns { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.12fr); gap: 22px; }
+.event-schedule, .event-place { min-width: 0; display: grid; align-content: start; gap: 10px; }
+.event-place { padding-inline-start: 18px; border-inline-start: 1px solid var(--border); }
+.event-datetime { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: end; gap: 8px; }
+.event-clock, #month-options { display: flex; align-items: center; gap: 4px; }
+.event-clock select { min-width: 60px; padding: 4px; font-variant-numeric: tabular-nums; }
+#month-options { flex-wrap: wrap; min-width: 0; border: 1px solid var(--border); border-radius: var(--radius); }
+#month-options small { width: 100%; color: var(--muted-foreground); }
+#event-form :is(input, select) { min-width: 0; max-width: 100%; }
+#event-form .event-clock select { min-width: 60px; }
+@media (max-width: 780px) { .event-columns { grid-template-columns: minmax(0, 1fr); } .event-place { padding: 0; border: none; } }
+@media (max-width: 420px) { .event-datetime { grid-template-columns: minmax(0, 1fr); } }
 #contact-dialog::backdrop, #draft-dialog::backdrop, #event-dialog::backdrop { background: #0006; }
 #contact-form, #contact-form label, #draft-form, #draft-form label, #event-form, #event-form label { display: grid; gap: 8px; min-width: 0; }
 #contact-form textarea, #draft-form textarea, #event-form textarea { background: var(--background); color: inherit; font: inherit; padding: 8px; border: 1px solid var(--input); border-radius: var(--radius); }

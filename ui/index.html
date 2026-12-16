@@ -11,6 +11,8 @@
     <script src="theme.js"></script>
     <script src="drafts.js" defer></script>
     <script src="meeting.js" defer></script>
+    <link rel="stylesheet" href="locations.css">
+    <script src="locations.js" defer></script>
     <script src="calendar.js" defer></script>
     <script src="mail-preview.js" defer></script>
     <link rel="stylesheet" href="mail-menus.css">
@@ -148,11 +150,13 @@
       <div class="settings-body">
       <div role="tablist" aria-label="Settings sections" aria-orientation="vertical">
         <button type="button" role="tab" id="appearance-tab" aria-controls="appearance-panel" aria-selected="true">Appearance</button>
+        <button type="button" role="tab" id="locations-tab" aria-controls="locations-panel" aria-selected="false">Locations</button>
         <button type="button" role="tab" id="reader-tab" aria-controls="reader-panel" aria-selected="false">Reader</button>
         <button type="button" role="tab" id="plugins-tab" aria-controls="plugins-panel" aria-selected="false">Plugins</button>
         <button type="button" role="tab" id="email-rules" aria-controls="rules-panel" aria-selected="false">Email rules</button>
       </div>
       <section id="appearance-panel" role="tabpanel" aria-labelledby="appearance-tab"></section>
+      <section id="locations-panel" role="tabpanel" aria-labelledby="locations-tab" hidden></section>
       <section id="reader-panel" role="tabpanel" aria-labelledby="reader-tab" hidden>
         <h2>Inkwell Assistant</h2>
         <label>Open board messages in <select id="board-reader-mode"><option value="drawer">Right-side drawer</option><option value="modal">Popup window</option></select></label>
@@ -189,15 +193,23 @@
       <form id="event-form">
         <h2 id="event-title">New event</h2>
         <p class="metadata" id="event-calendar-info"></p>
+        <div class="event-columns"><section class="event-schedule">
         <label>Title<input name="title" required maxlength="200"></label>
         <label class="inline-check"><input type="checkbox" name="all_day"> All day</label>
-        <label>Starts<input name="start" type="datetime-local" required></label>
-        <label>Ends (exclusive for all-day events)<input name="end" type="datetime-local" required></label>
+        <div class="event-datetime"><label>Starts<input name="start" type="date" required></label><div class="event-clock"><select name="start_hour" aria-label="Start hour"></select>:<select name="start_minute" aria-label="Start minute"></select></div></div>
+        <div class="event-datetime"><label>Ends <span id="event-exclusive" hidden>(exclusive)</span><input name="end" type="date" required></label><div class="event-clock"><select name="end_hour" aria-label="End hour"></select>:<select name="end_minute" aria-label="End minute"></select></div></div>
         <label>Repeats<select name="frequency" aria-label="Repeats"><option value="none">Does not repeat</option><option value="daily">Daily</option><option value="weekly">Weekly</option><option value="monthly">Monthly</option><option value="yearly">Yearly</option></select></label>
         <div id="event-repeat-options" hidden>
           <label>Repeat interval<input name="interval" type="number" min="1" max="365" value="1"></label>
           <label>Maximum occurrences<input name="count" type="number" min="1" max="1000" value="10"></label>
           <label>Stop after this date (optional)<input name="until" type="date"></label>
+          <fieldset id="month-options" hidden><legend>Repeat each month</legend>
+            <select name="month_mode" aria-label="Monthly pattern"><option value="date">Day of month</option><option value="weekday">Weekday of month</option></select>
+            <select name="month_day" aria-label="Day of month"></select>
+            <select name="ordinal" aria-label="Week of month"><option value="1">First</option><option value="2">Second</option><option value="3">Third</option><option value="4">Fourth</option><option value="5">Fifth</option><option value="-1">Last</option></select>
+            <select name="month_weekday" aria-label="Monthly weekday"></select>
+            <small>Months without this day are skipped.</small>
+          </fieldset>
           <fieldset id="event-repeat-days" hidden><legend>Repeat on (optional)</legend>
             <label class="inline-check"><input type="checkbox" name="weekday" value="MO"> Mon</label>
             <label class="inline-check"><input type="checkbox" name="weekday" value="TU"> Tue</label>
@@ -208,12 +220,12 @@
             <label class="inline-check"><input type="checkbox" name="weekday" value="SU"> Sun</label>
           </fieldset>
         </div>
-        <label>Location<input name="location" maxlength="500"></label>
         <label>Notes<textarea name="notes" rows="4" maxlength="10000"></textarea></label>
         <fieldset class="calendar-color-fields"><legend>Event color</legend>
           <label class="inline-check"><input type="checkbox" name="default_color" checked> Use calendar default</label>
           <label class="calendar-color-picker">Custom color<input name="color" type="color" value="#4285f4" disabled></label>
         </fieldset>
+        </section><section class="event-place"><label>Location<input name="location" maxlength="500" autocomplete="off" placeholder="Search an address or choose a preset"></label><div id="event-location-tools"></div></section></div>
         <p id="event-status" role="status"></p>
         <div class="theme-actions"><button type="submit" class="primary">Save event</button><button type="button" id="cancel-event">Cancel</button><button type="button" id="delete-event" hidden>Delete event</button></div>
       </form>

@@ -137,6 +137,7 @@ window.InkwellRules = (() => {
     folders = all.filter(folder => folder.account && folder.key.startsWith('remote:'));
     fields.account.replaceChildren(...[...new Set(folders.map(folder => folder.account))].map(account => new Option(account, account)));
     showList(); list.replaceChildren();
+    window.InkwellLocations?.settings(byId('locations-panel'));
     window.InkwellTheme.mount(byId('appearance-panel'));
     dialog.showModal();
     activate(sender || runMode ? byId('email-rules') : tabs[0]);

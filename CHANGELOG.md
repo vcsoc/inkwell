@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.2.8
+
+- Add start/end hour and minute menus, monthly date and ordinal weekday repeats, and a wider event editor.
+- Add customizable location presets, optional Photon search and autocomplete, and an interactive OpenStreetMap picker with address and coordinate fallback.
+
 ## 0.2.7
 
 - Add a local Admin dashboard with worker and thread activity, rule statistics, mailbox volume and sync graphs.

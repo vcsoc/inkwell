@@ -6,7 +6,7 @@ const http = require('node:http');
 const path = require('node:path');
 
 (async () => {
-  const files = { '/mail-menus.js': ['mail-menus.js', 'text/javascript'], '/mail-menus.css': ['mail-menus.css', 'text/css'], '/meeting.js': ['meeting.js', 'text/javascript'], '/': ['index.html', 'text/html'], '/style.css': ['style.css', 'text/css'], '/calendar-workspace.css': ['calendar-workspace.css', 'text/css'],
+  const files = { '/locations.js': ['locations.js', 'text/javascript'], '/locations.css': ['locations.css', 'text/css'], '/mail-menus.js': ['mail-menus.js', 'text/javascript'], '/mail-menus.css': ['mail-menus.css', 'text/css'], '/meeting.js': ['meeting.js', 'text/javascript'], '/': ['index.html', 'text/html'], '/style.css': ['style.css', 'text/css'], '/calendar-workspace.css': ['calendar-workspace.css', 'text/css'],
     '/waypoint.css': ['waypoint.css', 'text/css'], '/app.js': ['app.js', 'text/javascript'], '/mail-preview.js': ['mail-preview.js', 'text/javascript'],
     '/theme-files.js': ['theme-files.js', 'text/javascript'], '/theme.js': ['theme.js', 'text/javascript'], '/drafts.js': ['drafts.js', 'text/javascript'], '/calendar.js': ['calendar.js', 'text/javascript'] };
   const server = http.createServer(async (request, response) => {
@@ -265,6 +265,24 @@ const path = require('node:path');
     const fixture = await page.evaluate(() => window.eventFixture);
     assert.equal(fixture.personal, true);
     assert.deepEqual(fixture.fields.recurrence, { frequency: 'weekly', interval: 2, count: 5, until: null, weekdays: ['FR'] });
+    await button('New event').click();
+    await page.getByLabel('Title', { exact: true }).fill('Monthly smoke');
+    await page.getByLabel('Start hour').selectOption('13');
+    await page.getByLabel('Start minute').selectOption('27');
+    await page.getByLabel('End hour').selectOption('14');
+    await page.getByLabel('End minute').selectOption('36');
+    await repeats.selectOption('monthly');
+    await page.getByLabel('Day of month', { exact: true }).selectOption('15');
+    await page.getByLabel('Monthly pattern').selectOption('weekday');
+    await page.getByLabel('Week of month').selectOption('-1');
+    await page.getByLabel('Monthly weekday').selectOption('FR');
+    await button('Zoom').click();
+    await button('Save event').click();
+    await page.waitForFunction(() => window.eventFixture.fields.title === 'Monthly smoke');
+    assert.deepEqual(await page.evaluate(() => {
+      const data = window.eventFixture.fields, start = new Date(data.start), end = new Date(data.end);
+      return [start.getHours(), start.getMinutes(), end.getHours(), end.getMinutes(), data.recurrence.ordinal, data.recurrence.weekdays, data.location];
+    }), [13, 27, 14, 36, -1, ['FR'], 'Zoom']);
     const requested = [];
     await page.route('**://images.example.test/**', async (route) => {
       requested.push({ path: new URL(route.request().url()).pathname, referrer: route.request().headers().referer });

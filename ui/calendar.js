@@ -260,7 +260,7 @@ window.InkwellCalendar = (() => {
           end = new Date(+start + (event.endDate - event.startDate));
         }
       }
-      return { title: event.title, notes: event.notes, location: event.location, color: colorValue(event.color) ?? '', all_day: event.all_day, start, end };
+      return { title: event.title, notes: event.notes, location: event.location, coordinates: event.coordinates, color: colorValue(event.color) ?? '', all_day: event.all_day, start, end };
     }
     async function pasteEvent(day, minute) {
       const clipboard = eventClipboard;
@@ -734,15 +734,30 @@ window.InkwellCalendar = (() => {
       const input = form.elements;
       const allDay = input.all_day;
       let working = false;
-      const localTime = (date) => `${dateKey(date)}T${pad(date.getHours())}:${pad(date.getMinutes())}`;
+      const time = key => `${input[key + '_hour'].value}:${input[key + '_minute'].value}`;
+      function clockVisibility() {
+        form.querySelectorAll('.event-clock').forEach(clock => clock.hidden = allDay.checked);
+        document.getElementById('event-exclusive').hidden = !allDay.checked;
+      }
       function assignDates(start, end) {
-        input.start.type = input.end.type = allDay.checked ? 'date' : 'datetime-local';
-        input.start.value = allDay.checked ? dateKey(start) : localTime(start);
-        input.end.value = allDay.checked ? dateKey(end) : localTime(end);
+        clockVisibility();
+        for (const [key, date] of [['start', start], ['end', end]]) {
+          input[key].value = dateKey(date);
+          for (const [unit, count, value] of [['hour', 24, date.getHours()], ['minute', 60, date.getMinutes()]]) {
+            const field = input[key + '_' + unit];
+            if (!field.length) for (let i = 0; i < count; i++) field.add(new Option(pad(i), pad(i)));
+            field.value = pad(value);
+          }
+        }
       }
       document.getElementById('event-title').textContent = event ? 'Edit event' : 'New event';
       input.title.value = event?.title ?? (typeof seed.title === 'string' ? seed.title.trim().slice(0, 200) : '');
       input.location.value = event?.location ?? (typeof seed.location === 'string' ? seed.location.slice(0, 500) : '');
+      // Store the pin with the address so Outlook and calendar exports retain it too.
+      const pin = /(?:^| · )(-?\d{1,2}\.\d{6}), (-?\d{1,3}\.\d{6})$/.exec(input.location.value);
+      if (pin?.index) input.location.value = input.location.value.slice(0, pin.index);
+      const locations = window.InkwellLocations?.mount(document.getElementById('event-location-tools'), input.location, pin ? { lat: Number(pin[1]), lon: Number(pin[2]) } : seed.coordinates);
+      dialog.addEventListener('close', () => locations?.dispose(), { once: true });
       input.notes.value = event?.notes ?? (typeof seed.notes === 'string' ? seed.notes.slice(0, 10000) : '');
       const currentColor = colorValue(event?.color ?? seed.color);
       input.default_color.checked = !currentColor;
@@ -765,6 +780,23 @@ window.InkwellCalendar = (() => {
       input.count.value = recurrence.count ?? 10;
       input.until.value = recurrence.until ?? '';
       weekdays.forEach((day) => { day.checked = recurrence.weekdays?.includes(day.value) ?? false; });
+      const monthly = document.getElementById('month-options');
+      const codes = ['SU','MO','TU','WE','TH','FR','SA'];
+      if (!input.month_day.length) {
+        for (let i = 1; i <= 31; i++) input.month_day.add(new Option(String(i), String(i)));
+        codes.forEach((code, index) => input.month_weekday.add(new Option(new Date(2026, 2, 1 + index).toLocaleDateString([], { weekday: 'long' }), code)));
+      }
+      input.month_mode.value = recurrence.ordinal ? 'weekday' : 'date';
+      input.month_day.value = String(recurrence.month_day || parse(input.start.value).getDate());
+      input.ordinal.value = String(recurrence.ordinal || 1);
+      input.month_weekday.value = recurrence.ordinal ? recurrence.weekdays[0] : codes[parse(input.start.value).getDay()];
+      input.start.onchange = () => {
+        if (input.start.value && frequency.value !== 'monthly') {
+          const start = parse(input.start.value);
+          input.month_day.value = String(start.getDate());
+          input.month_weekday.value = codes[start.getDay()];
+        }
+      };
       const recurring = recurrence.frequency && recurrence.frequency !== 'none';
       document.getElementById('event-calendar-info').textContent = [
         !event || event.id < 0 ? 'Personal calendar • Stored in this Inkwell workspace, not sent to Outlook.' : '',
@@ -775,13 +807,17 @@ window.InkwellCalendar = (() => {
         repeatDays.hidden = frequency.value !== 'weekly';
         for (const field of [input.interval, input.count, input.until]) field.disabled = repeatOptions.hidden;
         repeatDays.disabled = repeatDays.hidden;
+        monthly.disabled = monthly.hidden = frequency.value !== 'monthly';
+        input.month_day.hidden = input.month_mode.value !== 'date';
+        input.ordinal.hidden = input.month_weekday.hidden = !input.month_day.hidden;
       };
-      frequency.onchange = showRepeatOptions;
+      input.month_mode.onchange = frequency.onchange = showRepeatOptions;
       showRepeatOptions();
       allDay.onchange = () => {
-        const start = parse(input.start.value), end = parse(input.end.value);
+        const before = key => parse(input[key].value + (allDay.checked ? `T${time(key)}` : ''));
+        const start = before('start'), end = before('end');
         if (!Number.isFinite(+start) || !Number.isFinite(+end)) {
-          input.start.type = input.end.type = allDay.checked ? 'date' : 'datetime-local';
+          clockVisibility();
           return;
         }
         if (allDay.checked) {
@@ -814,15 +850,24 @@ window.InkwellCalendar = (() => {
       form.onsubmit = (e) => {
         e.preventDefault();
         const { title, location, notes, start, end } = Object.fromEntries(new FormData(form));
-        const fields = { title, location, notes, start, end, all_day: allDay.checked,
+        const point = locations?.coordinates();
+        const coords = point && `${point.lat.toFixed(6)}, ${point.lon.toFixed(6)}`;
+        const place = coords && coords !== location ? [location, coords].filter(Boolean).join(' · ') : location;
+        if (place.length > 500) { feedback.textContent = 'Shorten the location to include the map coordinates.'; return; }
+        const fields = { title, location: place, notes, start, end, all_day: allDay.checked,
           color: input.default_color.checked ? '' : colorValue(input.color.value) ?? '' };
         fields.timezone = fields.all_day ? 'UTC' : (Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC');
         if (frequency.value !== 'none') {
           fields.recurrence = { frequency: frequency.value, interval: Number(input.interval.value), count: Number(input.count.value),
             until: input.until.value || null, weekdays: weekdays.filter((day) => !repeatDays.disabled && day.checked).map((day) => day.value) };
         }
+        if (frequency.value === 'monthly') {
+          if (input.month_mode.value === 'date') fields.recurrence.month_day = Number(input.month_day.value);
+          else { fields.recurrence.ordinal = Number(input.ordinal.value); fields.recurrence.weekdays = [input.month_weekday.value]; }
+        }
         if (!fields.all_day) {
-          const start = parse(fields.start), end = parse(fields.end);
+          const start = parse(`${fields.start}T${time('start')}`), end = parse(`${fields.end}T${time('end')}`);
+          if ([['start',start],['end',end]].some(([key, date]) => `${pad(date.getHours())}:${pad(date.getMinutes())}` !== time(key))) { feedback.textContent = 'That time does not exist in this time zone. Choose another time.'; return; }
           if (!Number.isFinite(+start) || !Number.isFinite(+end)) { feedback.textContent = 'Enter valid event times.'; return; }
           fields.start = start.toISOString(); fields.end = end.toISOString();
         }

@@ -611,21 +611,21 @@ fn recurrence(
         return Err(RECURRENCE.into());
     }
     let rec = &fields.recurrence;
+    use Weekday::*;
+    let week = [
+        (Mo, "monday"),
+        (Tu, "tuesday"),
+        (We, "wednesday"),
+        (Th, "thursday"),
+        (Fr, "friday"),
+        (Sa, "saturday"),
+        (Su, "sunday"),
+    ];
+    let base = week[start.weekday().num_days_from_monday() as usize];
     let mut pattern = json!({"interval":rec.interval});
     pattern["type"] = json!(match rec.frequency {
         Frequency::Daily => "daily",
         Frequency::Weekly => {
-            use Weekday::*;
-            let week = [
-                (Mo, "monday"),
-                (Tu, "tuesday"),
-                (We, "wednesday"),
-                (Th, "thursday"),
-                (Fr, "friday"),
-                (Sa, "saturday"),
-                (Su, "sunday"),
-            ];
-            let base = week[start.weekday().num_days_from_monday() as usize];
             if !rec.weekdays.is_empty() && !rec.weekdays.contains(&base.0) {
                 return Err(RECURRENCE.into());
             }
@@ -641,6 +641,19 @@ fn recurrence(
             pattern["firstDayOfWeek"] = json!("monday");
             "weekly"
         }
+        Frequency::Monthly if rec.ordinal.is_some() => {
+            let index = match rec.ordinal {
+                Some(1) => "first",
+                Some(2) => "second",
+                Some(3) => "third",
+                Some(4) => "fourth",
+                Some(-1) => "last",
+                _ => return Err(RECURRENCE.into()), // Graph has no fifth index.
+            };
+            pattern["index"] = json!(index);
+            pattern["daysOfWeek"] = json!([base.1]);
+            "relativeMonthly"
+        }
         Frequency::Monthly if start.day() <= 28 => {
             pattern["dayOfMonth"] = json!(start.day());
             "absoluteMonthly"
@@ -655,7 +668,9 @@ fn recurrence(
     let instances = rec
         .occurrences(start, end, "UTC", fields.all_day)
         .ok_or(RECURRENCE)?;
-    if instances.is_empty() || instances.iter().any(|(_, finish)| finish.year() > 9999) {
+    if instances.first().map(|(when, _)| *when) != Some(start)
+        || instances.iter().any(|(_, finish)| finish.year() > 9999)
+    {
         return Err(RECURRENCE.into());
     }
     Ok(
@@ -953,6 +968,42 @@ mod tests {
         );
         assert_eq!(body["recurrence"]["range"]["numberOfOccurrences"], 2);
         edit.recurrence.weekdays = vec![Weekday::We];
+        assert_eq!(patch(&remote(), &prior, &edit).unwrap_err(), RECURRENCE);
+    }
+
+    #[test]
+    fn monthly_patterns_require_an_exact_graph_match() {
+        let prior = fields();
+        let mut edit = prior.clone();
+        edit.recurrence.frequency = Frequency::Monthly;
+        edit.recurrence.month_day = Some(7);
+        let body = patch(&remote(), &prior, &edit).unwrap();
+        assert_eq!(
+            body["recurrence"]["pattern"],
+            json!({"type":"absoluteMonthly","interval":1,"dayOfMonth":7})
+        );
+        edit.recurrence.month_day = Some(8);
+        assert_eq!(patch(&remote(), &prior, &edit).unwrap_err(), RECURRENCE);
+        edit.recurrence.month_day = None;
+        edit.recurrence.weekdays = vec![Weekday::Mo];
+        edit.recurrence.ordinal = Some(1);
+        let body = patch(&remote(), &prior, &edit).unwrap();
+        assert_eq!(
+            body["recurrence"]["pattern"],
+            json!({"type":"relativeMonthly","interval":1,"daysOfWeek":["monday"],"index":"first"})
+        );
+        edit.recurrence.ordinal = Some(-1);
+        assert_eq!(patch(&remote(), &prior, &edit).unwrap_err(), RECURRENCE);
+        edit.start = "2026-09-29T09:00:00Z".into();
+        edit.end = "2026-09-29T10:00:00Z".into();
+        edit.recurrence.weekdays = vec![Weekday::Tu];
+        let body = patch(&remote(), &prior, &edit).unwrap();
+        assert_eq!(body["recurrence"]["pattern"]["index"], "last");
+        edit.recurrence.ordinal = Some(5);
+        assert_eq!(patch(&remote(), &prior, &edit).unwrap_err(), RECURRENCE);
+        edit.recurrence.ordinal = None;
+        edit.recurrence.weekdays.clear();
+        edit.recurrence.month_day = Some(29);
         assert_eq!(patch(&remote(), &prior, &edit).unwrap_err(), RECURRENCE);
     }
 

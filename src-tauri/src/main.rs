@@ -146,6 +146,7 @@ mod admin;
 mod assistant;
 mod assistant_browser;
 mod assistant_categories;
+mod geocode;
 mod laya;
 
 #[tauri::command]
@@ -758,6 +759,7 @@ fn main() {
         })
         .invoke_handler(tauri::generate_handler![
             admin::dashboard,
+            geocode::geocode,
             folders,
             mark_folder_read,
             messages,

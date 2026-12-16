@@ -57,6 +57,10 @@ pub struct Recurrence {
     pub count: u32,
     pub until: Option<NaiveDate>,
     pub weekdays: Vec<Weekday>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub month_day: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ordinal: Option<i8>,
 }
 
 impl Default for Recurrence {
@@ -67,6 +71,8 @@ impl Default for Recurrence {
             count: 10,
             until: None,
             weekdays: Vec::new(),
+            month_day: None,
+            ordinal: None,
         }
     }
 }
@@ -148,7 +154,43 @@ impl Recurrence {
             line.push_str(";BYDAY=");
             line.push_str(&days.join(","));
         }
+        self.validate_monthly().ok()?;
+        if let Some(day) = self.month_day {
+            line.push_str(&format!(";BYMONTHDAY={day}"));
+        } else if let Some(n) = self.ordinal {
+            line.push_str(&format!(";BYDAY={n}{}", self.weekdays[0].code()));
+        }
         Some(line)
+    }
+
+    fn validate_monthly(&self) -> Result<(), String> {
+        if self.frequency != Frequency::Monthly {
+            if self.month_day.is_some() || self.ordinal.is_some() {
+                return Err("Monthly selectors require a monthly repeat".into());
+            }
+            return Ok(());
+        }
+        match (self.month_day, self.ordinal, self.weekdays.as_slice()) {
+            (None | Some(1..=31), None, []) | (None, Some(-1 | 1..=5), [_]) => Ok(()),
+            _ => Err("Choose a day from 1 to 31 or a first through fifth or last weekday".into()),
+        }
+    }
+
+    fn monthly_date(&self, anchor: NaiveDate, base_day: u32) -> Option<NaiveDate> {
+        let Some(n) = self.ordinal else {
+            return anchor.with_day(self.month_day.unwrap_or(base_day));
+        };
+        let weekday = Weekday::MONDAY_FIRST
+            .iter()
+            .position(|d| *d == self.weekdays[0])? as u32;
+        let first = 1 + (weekday + 7 - anchor.weekday().num_days_from_monday()) % 7;
+        if n == -1 {
+            anchor
+                .with_day(first + 28)
+                .or_else(|| anchor.with_day(first + 21))
+        } else {
+            anchor.with_day(first + 7 * (n as u32 - 1))
+        }
     }
 
     fn context(
@@ -163,6 +205,7 @@ impl Recurrence {
         if !(1..=1000).contains(&self.count) {
             return Err("Repeat count must be between 1 and 1000".into());
         }
+        self.validate_monthly()?;
         if self.weekdays.len() > 7 {
             return Err("Choose at most seven repeat weekdays".into());
         }
@@ -221,16 +264,28 @@ impl Recurrence {
             }) else {
                 break;
             };
+            // An interval can select only impossible dates (e.g. every February 31).
+            // Gregorian months repeat after 400 years, hence at most 4800 steps.
+            if self.frequency == Frequency::Monthly
+                && (self.until.is_some_and(|until| anchor > until)
+                    || (slots == 0 && step > 4800 * self.interval))
+            {
+                break;
+            }
             for &offset in &offsets {
                 if step == 0 && offset < 0 {
                     continue;
                 }
                 let date = match self.frequency {
-                    Frequency::Monthly | Frequency::Yearly => anchor.with_day(first.day()),
+                    Frequency::Monthly => self.monthly_date(anchor, first.day()),
+                    Frequency::Yearly => anchor.with_day(first.day()),
                     _ if offset < 0 => anchor.checked_sub_days(Days::new(offset.unsigned_abs())),
                     _ => anchor.checked_add_days(Days::new(offset as u64)),
                 };
                 let Some(date) = date else { continue };
+                if date < first {
+                    continue;
+                }
                 if self.until.is_some_and(|until| date > until) {
                     break 'periods;
                 }
@@ -340,6 +395,7 @@ mod tests {
             count: 8,
             until: NaiveDate::from_ymd_opt(2026, 5, 24),
             weekdays: vec![Weekday::Su, Weekday::Mo, Weekday::Su],
+            ..Default::default()
         };
         assert_eq!(
             starts(&rec, "2026-05-06T09:00:00Z", "UTC", false),
@@ -368,6 +424,81 @@ mod tests {
         assert_eq!(
             starts(&same_day, "2026-05-06T09:00:00Z", "UTC", false),
             [utc("2026-05-06T09:00:00Z"), utc("2026-05-20T09:00:00Z"),]
+        );
+    }
+
+    #[test]
+    fn monthly_selectors_validate_and_skip_missing_dates() {
+        let start = "2026-01-15T09:00:00Z";
+        for invalid in [
+            json!({"month_day":0}),
+            json!({"month_day":32}),
+            json!({"ordinal":2}),
+            json!({"weekdays":["MO"]}),
+            json!({"ordinal":0,"weekdays":["MO"]}),
+            json!({"ordinal":6,"weekdays":["MO"]}),
+            json!({"ordinal":-2,"weekdays":["MO"]}),
+            json!({"ordinal":1,"weekdays":["MO","MO"]}),
+            json!({"ordinal":1,"weekdays":["MO"],"month_day":3}),
+        ] {
+            let mut rec: Recurrence = from_value(invalid).unwrap();
+            rec.frequency = Frequency::Monthly;
+            assert!(rec.validate(utc(start), "UTC", false).is_err());
+            assert_eq!(rec.rrule(1), None);
+        }
+        let mut rec = Recurrence {
+            frequency: Frequency::Monthly,
+            month_day: Some(31),
+            count: 2,
+            ..Default::default()
+        };
+        assert_eq!(
+            starts(&rec, start, "UTC", false),
+            [utc("2026-01-31T09:00:00Z"), utc("2026-03-31T09:00:00Z")]
+        );
+        assert_eq!(
+            rec.rrule(2).unwrap(),
+            "FREQ=MONTHLY;INTERVAL=1;COUNT=2;BYMONTHDAY=31"
+        );
+        rec.interval = 12;
+        assert!(starts(&rec, "2026-02-01T09:00:00Z", "UTC", false).is_empty());
+        rec.frequency = Frequency::Yearly;
+        assert!(rec.validate(utc(start), "UTC", false).is_err());
+    }
+
+    #[test]
+    fn monthly_weekdays_respect_start_interval_count_and_inclusive_until() {
+        let mut rec = Recurrence {
+            frequency: Frequency::Monthly,
+            weekdays: vec![Weekday::Mo],
+            ordinal: Some(5),
+            count: 2,
+            ..Default::default()
+        };
+        let start = "2026-01-15T09:00:00Z";
+        assert_eq!(
+            starts(&rec, start, "UTC", false),
+            [utc("2026-03-30T09:00:00Z"), utc("2026-06-29T09:00:00Z")]
+        );
+        assert_eq!(
+            rec.rrule(2).unwrap(),
+            "FREQ=MONTHLY;INTERVAL=1;COUNT=2;BYDAY=5MO"
+        );
+        rec.ordinal = Some(-1);
+        assert_eq!(
+            starts(&rec, start, "UTC", false),
+            [utc("2026-01-26T09:00:00Z"), utc("2026-02-23T09:00:00Z")]
+        );
+        assert_eq!(
+            rec.rrule(2).unwrap(),
+            "FREQ=MONTHLY;INTERVAL=1;COUNT=2;BYDAY=-1MO"
+        );
+        rec.ordinal = Some(1);
+        rec.interval = 2;
+        rec.until = NaiveDate::from_ymd_opt(2026, 3, 2);
+        assert_eq!(
+            starts(&rec, start, "UTC", false),
+            [utc("2026-03-02T09:00:00Z")]
         );
     }
 
