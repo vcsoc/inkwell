@@ -13,6 +13,9 @@ function errorMessage(error) {
   return typeof error === 'string' ? error : 'Could not load the local workspace.';
 }
 function clearReader() {
+  const dialog = $('board-reader');
+  if (dialog.open) dialog.close();
+  if (dialog.contains($('reader'))) document.querySelector('main').append($('reader'));
   activeRead = null;
   state.reader++;
   $('reader').replaceChildren(element('p', 'Select a message to read it here.', 'placeholder'));
@@ -783,6 +786,14 @@ function senderHeader(message) {
   line.append(sender, date);
   return line;
 }
+const boardReader = $('board-reader');
+$('close-board-reader').onclick = clearReader;
+boardReader.oncancel = event => { event.preventDefault(); clearReader(); };
+boardReader.onclick = event => {
+  if (event.target !== boardReader) return;
+  const box = boardReader.getBoundingClientRect();
+  if (event.clientX < box.left || event.clientX > box.right || event.clientY < box.top || event.clientY > box.bottom) clearReader();
+};
 async function openMessage(id, row) {
   resetSelection();
   selectionAnchor = selectionRoot(row);
@@ -794,6 +805,11 @@ async function openMessage(id, row) {
   const back = element('button', 'Back to messages', 'back');
   back.type = 'button';
   back.onclick = () => { clearReader(); row.focus(); };
+  if (document.body.classList.contains('assistant-board')) {
+    boardReader.dataset.mode = $('board-reader-mode').value;
+    boardReader.append($('reader'));
+    if (!boardReader.open) boardReader.showModal();
+  }
   document.body.classList.add('message-open');
   $('reader').replaceChildren(back, element('p', 'Reading message...', 'placeholder'));
   try {

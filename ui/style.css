@@ -107,6 +107,31 @@ aside { background: var(--sidebar); color: var(--sidebar-foreground); border-rig
 .assistant-category summary::marker { color: var(--category); }
 .assistant-category > div { display: grid; gap: 4px; padding: 6px 0; color: var(--muted-foreground); font-size: .9rem; }
 .assistant-category .mail-card { font-size: 1rem; }
+#assistant-layout { display: inline-grid; place-items: center; }
+.correct-category { min-height: 24px; padding: 2px 6px; font-size: .78rem; color: var(--muted-foreground); border: 0; background: transparent; }
+.assistant-category .mail-row-actions { bottom: 29px; }
+#category-edit, #board-reader { background: var(--card); color: var(--foreground); border: 1px solid var(--border); border-radius: var(--radius); }
+#category-edit { width: min(440px, 94vw); overflow-wrap: anywhere; }
+#category-form { display: grid; gap: 10px; }
+#category-form p { margin: 0; }
+#category-edit::backdrop, #board-reader::backdrop { background: #0006; }
+.assistant-board main { grid-template-columns: minmax(0, 1fr); }
+.assistant-board main > #reader { display: none; }
+.assistant-board #index { display: flex; flex-direction: column; }
+.assistant-board #rows { flex: 1; min-height: 220px; grid-template-columns: repeat(5, minmax(250px, 1fr)); gap: 12px; overflow: auto; }
+.assistant-board .assistant-category { overflow-y: auto; background: color-mix(in srgb, var(--category) 5%, var(--background)); border-radius: var(--radius); padding: 0 6px 6px; }
+.assistant-board .assistant-category summary { position: sticky; top: 0; z-index: 1; }
+.assistant-board .mail-row { grid-template-columns: minmax(0,1fr); gap: 5px; }
+.assistant-board .mail-row .subject { padding: 0; white-space: normal; grid-row: 2; }
+.assistant-board .mail-row-actions { position: static; justify-content: flex-start; background: transparent; }
+.assistant-board .mail-card { background: var(--card); margin-block: 4px; border-radius: var(--radius); }
+#board-reader[open] { width: min(900px, 94vw); height: min(820px, 90dvh); max-height: 100dvh; padding: 0; display: flex; flex-direction: column; }
+#board-reader #reader { display: block; flex: 1; }
+#board-reader .back { display: none; }
+#close-board-reader { align-self: end; margin: 8px 12px 0; }
+#board-reader[open][data-mode='drawer'] { margin: 0 0 0 auto; height: 100dvh; width: min(760px, 94vw); border-radius: 0; }
+@media (prefers-reduced-motion: no-preference) { #board-reader[open][data-mode='drawer'] { animation: enter-reader .2s ease-out; } }
+@keyframes enter-reader { from { transform: translateX(100%); } to { transform: translateX(0); } }
 #assistant-monitor { min-height: 22px; padding: 1px 6px; border: 0; color: var(--primary); background: transparent; white-space: nowrap; font-size: inherit; }
 #assistant-jobs .record { margin-block: 14px; padding: 12px; border: 1px solid var(--border); border-inline-start: 3px solid var(--brand-hexagon); border-radius: var(--radius); }
 #assistant-jobs summary { cursor: pointer; margin-top: 8px; }

@@ -47,10 +47,10 @@ const { app } = require('../src-tauri/tauri.conf.json');
             if (args.command === 'start') {
               f.channel = args.progress;
               f.channel.onmessage({ stage: 'Classifying with Laya' });
-              f.channel.onmessage({ group: 'Urgent', row: { id: 2, subject: 'Classified 2', date: '2026-01-02', sender: 'Friend' } });
+              f.channel.onmessage({ group: 'Urgent', row: { id: 2, identity: 'fixture-2', subject: 'Classified 2', date: '2026-01-02', sender: 'Friend' } });
               return { total: 2, running: true, analyzed: 0, groups: ['Urgent', 'Opportunities', 'Advertisements', 'Junk', 'Other'].map(name => ({ name, rows: [] })) };
             }
-            const rows = f.analyzed ? [1, 2].map(id => ({ id, subject: `Classified ${id}`, sender: 'Fixture', date: `2026-01-0${id}` })) : [];
+            const rows = f.analyzed ? [1, 2].map(id => ({ id, identity: `fixture-${id}`, subject: `Classified ${id}`, sender: 'Fixture <mail@example.test>', date: `2026-01-0${id}` })) : [];
             return { total: 2, running: false, analyzed: rows.length, groups: ['Urgent', 'Opportunities', 'Advertisements', 'Junk', 'Other'].map(name => ({ name, rows: name === 'Urgent' ? rows : [] })) };
           }
           case 'assistant_control': {
@@ -276,6 +276,23 @@ const { app } = require('../src-tauri/tauri.conf.json');
     assert.deepEqual(await page.locator('.assistant-category .subject').allTextContents(), ['Classified 2', 'Classified 1']);
     await rows.first().click();
     await page.locator('#reader h2').waitFor();
+    await button('Switch to board view').click();
+    await button('Change category').first().click();
+    await page.locator('#category-choice').selectOption('Advertisements');
+    await page.locator('#category-remember').check();
+    await button('Apply correction').click();
+    await page.locator('[data-name=Advertisements] .mail-row').click();
+    const preview = page.getByRole('dialog', { name: 'Email preview' });
+    assert.equal(await preview.getAttribute('data-mode'), 'drawer');
+    await preview.getByRole('button', { name: 'Close', exact: true }).click();
+    await button('Settings').click();
+    await page.getByRole('tab', { name: 'Reader' }).click();
+    await page.locator('#board-reader-mode').selectOption('modal');
+    await button('Close').click();
+    await page.locator('[data-name=Advertisements] .mail-row').click();
+    assert.equal(await preview.getAttribute('data-mode'), 'modal');
+    await page.keyboard.press('Escape');
+    await button('Switch to list view').click();
     await button('Model').click();
     page.once('dialog', d => d.accept());
     await button('Reset to defaults').click();

@@ -1788,7 +1788,7 @@ dependencies = [
 
 [[package]]
 name = "inkwell-tauri"
-version = "0.2.5"
+version = "0.2.6"
 dependencies = [
  "arboard",
  "chrono",

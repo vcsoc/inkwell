@@ -118,6 +118,7 @@ struct Group {
 #[derive(Serialize)]
 struct Row {
     id: i64,
+    identity: String,
     subject: String,
     date: String,
     sender: String,
@@ -199,7 +200,7 @@ fn snapshot(db: &Connection, running: bool, error: Option<String>) -> rusqlite::
         "SELECT m.id,m.subject,m.date,m.sender,m.unread,CASE WHEN c.message_id IS NOT NULL THEN CASE WHEN c.identity={IDENTITY} THEN c.label END END,
          m.account_id IS NULL AND m.remote_key IS NULL AND m.remote_folder_id IS NULL AND m.local_destination_id IS NULL,
          CASE WHEN m.remote_key LIKE m.account_id||':graph:%' THEN (SELECT email FROM accounts WHERE id=m.account_id) END
-        FROM messages m LEFT JOIN native_assistant_categories c ON c.message_id=m.id
+        , lower(hex(c.identity)) FROM messages m LEFT JOIN native_assistant_categories c ON c.message_id=m.id
         WHERE m.folder='inbox' ORDER BY m.date DESC,m.id DESC"))?;
     let mut rows = query.query([])?;
     while let Some(row) = rows.next()? {
@@ -218,6 +219,7 @@ fn snapshot(db: &Connection, running: bool, error: Option<String>) -> rusqlite::
                     unread: row.get(4)?,
                     local: row.get(6)?,
                     outlook_account: row.get(7)?,
+                    identity: row.get(8)?,
                 });
             result.analyzed += 1;
         }
@@ -312,6 +314,11 @@ fn run(mut db: Connection, cancel: &AtomicBool, stream: &Option<Stream>) -> Resu
             {
                 let row = Row {
                     id: mail.id,
+                    identity: mail
+                        .identity
+                        .iter()
+                        .map(|byte| format!("{byte:02x}"))
+                        .collect(),
                     subject: mail.subject,
                     sender: mail.sender,
                     date: mail.date,

@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.2.6
+
+- Correct Assistant categories per message or remember a category for future mail from that sender.
+- Toggle a five-column Assistant board, with a drawer or popup reader selected in Settings.
+
 ## 0.2.5
 
 - Stream Inbox classifications as each result is saved. Show model preparation, elapsed time and progress without waiting for a four-message batch.

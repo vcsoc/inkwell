@@ -9,8 +9,59 @@ window.InkwellAssistant = (() => {
   const panels = { mail: 'analysis-panel', activity: 'activity-panel', setup: 'model-panel' };
   const shades = { Urgent: '#d94a52', Opportunities: '#009681', Advertisements: '#c47c12', Junk: '#a36b8d', Other: '#4989be' };
   const mounted = () => !get('assistant-page').hidden;
+  let board = false, sourceGroups = [], overrides = {};
+  const layout = get('assistant-layout'), readerMode = get('board-reader-mode');
+  try {
+    board = localStorage.getItem('inkwell.assistant.layout') === 'board';
+    readerMode.value = localStorage.getItem('inkwell.assistant.reader') === 'modal' ? 'modal' : 'drawer';
+    overrides = JSON.parse(localStorage.getItem('inkwell.assistant.corrections') || '{}') || {};
+  } catch {}
+  readerMode.onchange = () => localStorage.setItem('inkwell.assistant.reader', readerMode.value);
+  function applyLayout() {
+    document.body.classList.toggle('assistant-board', mounted() && board && section === 'mail');
+    layout.title = board ? 'Switch to list view' : 'Switch to board view';
+    layout.setAttribute('aria-label', layout.title);
+    layout.setAttribute('aria-pressed', String(board));
+    layout.replaceChildren(lineIcon(board ? 'M3 5h18M3 12h18M3 19h18' : 'M3 4h4v16H3zM10 4h4v10h-4zM17 4h4v13h-4z', 'action-icon'));
+  }
+  layout.onclick = () => {
+    board = !board;
+    clearReader(); resetSelection(); switchPanel('mail');
+    try { localStorage.setItem('inkwell.assistant.layout', board ? 'board' : 'list'); } catch {}
+    get('rows').querySelectorAll('details').forEach(group => group.open = true);
+  };
+  function senderKey(item) {
+    const email = senderIdentity(item.sender).email.toLowerCase();
+    return email && JSON.stringify([item.outlook_account || 'local', email]);
+  }
+  function correct(item, name) {
+    const modal = get('category-edit'), choice = get('category-choice'), remember = get('category-remember');
+    const sender = senderKey(item);
+    choice.replaceChildren(...Object.keys(shades).map(label => new Option(label, label)));
+    choice.value = name;
+    remember.disabled = !sender;
+    remember.checked = Boolean(sender && overrides[sender]);
+    get('category-subject').textContent = `${item.sender} · ${item.subject}`;
+    get('category-error').textContent = '';
+    function save(reset) {
+      const next = { ...overrides };
+      const key = item.identity;
+      if (!key) { get('category-error').textContent = 'Refresh the message and try again.'; return; }
+      if (reset) delete next[key]; else next[key] = choice.value;
+      if (sender && remember.checked && !reset) next[sender] = { name: choice.value, since: Date.now() };
+      else if (sender) delete next[sender];
+      try { localStorage.setItem('inkwell.assistant.corrections', JSON.stringify(next)); }
+      catch { get('category-error').textContent = 'Could not save this correction.'; return; }
+      overrides = next; modal.close(); resetSelection(); drawGroups(sourceGroups);
+    }
+    get('category-form').onsubmit = event => { event.preventDefault(); save(false); };
+    get('category-reset').onclick = () => save(true);
+    get('category-cancel').onclick = () => modal.close();
+    modal.showModal();
+  }
   function switchPanel(next) {
     section = next;
+    applyLayout();
     for (const [name, panel] of Object.entries(panels)) {
       get(panel).hidden = section !== name;
       get(`assistant-${name}`).setAttribute('aria-pressed', String(section === name));
@@ -24,6 +75,7 @@ window.InkwellAssistant = (() => {
     switchPanel(next);
   }
   function leave() {
+    document.body.classList.remove('assistant-board');
     clearTimeout(analysisTimer);
     clearInterval(clock);
     analysisTicket++;
@@ -37,8 +89,16 @@ window.InkwellAssistant = (() => {
     void settings('get');
   }
   function drawGroups(groups) {
+    sourceGroups = groups;
+    const grouped = new Map(groups.map(group => [group.name, []]));
+    for (const group of groups) for (const item of group.rows) {
+      const rule = overrides[senderKey(item)];
+      const label = overrides[item.identity] || (rule && Date.parse(item.date) >= rule.since ? rule.name : null);
+      (grouped.get(label) || grouped.get(group.name)).push(item);
+    }
     const parent = get('rows');
-    for (const group of groups) {
+    for (const [name, entries] of grouped) {
+      const group = { name, rows: entries };
       let blade = [...parent.children].find(el => el.dataset.name === group.name);
       if (!blade) {
         blade = document.createElement('details'); blade.open = true;
@@ -50,7 +110,7 @@ window.InkwellAssistant = (() => {
       const list = blade.lastElementChild;
       blade.firstElementChild.textContent = `${group.name} · ${group.rows.length}`;
       const rows = group.rows.slice().sort((a,b) => Date.parse(b.date) - Date.parse(a.date) || b.id - a.id);
-      const signature = JSON.stringify(rows.map(row => [row.id, row.unread, row.date, row.subject, row.sender]));
+      const signature = JSON.stringify(rows.map(row => [row.id, row.identity, row.unread, row.date, row.subject, row.sender]));
       if (blade.signature === signature) continue;
       blade.signature = signature;
       const old = new Map([...list.children].map(card => [card.querySelector('.mail-row')?.dataset.messageId, card]));
@@ -62,7 +122,17 @@ window.InkwellAssistant = (() => {
         const batch = rows.slice(limit, limit + 30);
         for (const item of batch) {
           const existing = old.get(String(item.id));
-          list.append(existing || makeRow(item));
+          const version = JSON.stringify(item);
+          if (existing?.assistantVersion === version) { list.append(existing); continue; }
+          const card = makeRow(item);
+          card.assistantVersion = version;
+          const feedback = document.createElement('button');
+          feedback.type = 'button'; feedback.className = 'correct-category';
+          feedback.textContent = 'Change category';
+          feedback.title = `Correct ${name} classification`;
+          feedback.onclick = () => correct(item, name);
+          card.append(feedback);
+          list.append(card);
         }
         limit += batch.length;
         if (limit < rows.length) list.append(more);
@@ -142,7 +212,7 @@ window.InkwellAssistant = (() => {
           const group = current.groups.find(group => group.name === event.group);
           if (group && !group.rows.some(row => row.id === event.row.id)) {
             group.rows.push(event.row); current.analyzed++;
-            showCounts(current); drawGroups([group]);
+            showCounts(current); drawGroups(current.groups);
           }
         }
         if (event.finished) void analyze('status');

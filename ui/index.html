@@ -77,6 +77,7 @@
         <div id="assistant-page" hidden>
           <div class="assistant-switch" role="group" aria-label="Assistant tools">
             <button type="button" id="assistant-mail">Inbox groups</button>
+            <button type="button" id="assistant-layout" aria-label="Switch to board view" title="Switch to board view"></button>
             <button type="button" id="assistant-activity">Unsubscribe activity</button>
             <button type="button" id="assistant-setup">Model</button>
           </div>
@@ -118,6 +119,17 @@
       </section>
       <section id="reader" aria-label="Message reader"><p class="placeholder">Select a message to read it here.</p></section>
     </main>
+    <dialog id="board-reader" aria-label="Email preview"><button id="close-board-reader" type="button">Close</button></dialog>
+    <dialog id="category-edit" aria-labelledby="category-title">
+      <form id="category-form">
+        <h2 id="category-title">Correct category</h2><p id="category-subject"></p>
+        <label>Category <select id="category-choice"></select></label>
+        <label><input type="checkbox" id="category-remember"> Also use for future emails from this sender</label>
+        <p class="metadata">Saved on this device. This changes Assistant suggestions only, not your mailbox.</p>
+        <div class="theme-actions"><button type="submit" class="primary">Apply correction</button><button id="category-reset" type="button">Use AI suggestion</button><button type="button" id="category-cancel">Cancel</button></div>
+        <p id="category-error" role="status"></p>
+      </form>
+    </dialog>
     <footer id="sync-notice" class="notification-bar" aria-label="Workspace activity">
       <span id="sync-indicator" aria-hidden="true"></span>
       <span id="sync-status" role="status">Ready</span>
@@ -130,10 +142,15 @@
       <div class="settings-body">
       <div role="tablist" aria-label="Settings sections" aria-orientation="vertical">
         <button type="button" role="tab" id="appearance-tab" aria-controls="appearance-panel" aria-selected="true">Appearance</button>
+        <button type="button" role="tab" id="reader-tab" aria-controls="reader-panel" aria-selected="false">Reader</button>
         <button type="button" role="tab" id="plugins-tab" aria-controls="plugins-panel" aria-selected="false">Plugins</button>
         <button type="button" role="tab" id="email-rules" aria-controls="rules-panel" aria-selected="false">Email rules</button>
       </div>
       <section id="appearance-panel" role="tabpanel" aria-labelledby="appearance-tab"></section>
+      <section id="reader-panel" role="tabpanel" aria-labelledby="reader-tab" hidden>
+        <h2>Inkwell Assistant</h2>
+        <label>Open board messages in <select id="board-reader-mode"><option value="drawer">Right-side drawer</option><option value="modal">Popup window</option></select></label>
+      </section>
       <section id="plugins-panel" role="tabpanel" aria-labelledby="plugins-tab" hidden>
         <h2>Inkwell AI Assistant</h2>
         <p>Manage local analysis and newsletter activity on the Inkwell Assistant page.</p>
