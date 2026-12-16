@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.14
+
+- Rename the Inkwell Assistant Model tab to Settings.
+
 ## 0.2.13
 
 - Keep Outlook delta sync moving through read-only change records and incomplete drafts. Apply read-state updates atomically with the checkpoint, preserving outstanding provider actions.
