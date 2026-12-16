@@ -343,6 +343,12 @@ body[data-sidebar='expanded'] #toggle-sidebar svg { transform: scaleX(-1); }
 .settings-body [role='tab'] { background: none; color: inherit; border-color: transparent; text-align: start; }
 .settings-body [role='tab'][aria-selected='true'] { background: var(--sidebar-accent); color: var(--sidebar-accent-foreground); border-inline-start: 3px solid var(--sidebar-primary); }
 .settings-body [role='tabpanel'] { padding: var(--gap); overflow: auto; }
+#about-panel { display: flex; background: radial-gradient(ellipse at 50% 30%, color-mix(in srgb, var(--brand-hexagon) 9%, transparent), transparent 65%); }
+.about-content { margin: auto; text-align: center; max-width: 42ch; line-height: 1.6; }
+.about-logo { font: bold clamp(30px, 7vw, 68px)/1.2 Georgia, serif; letter-spacing: -.075em; }
+.about-logo sup { font: 600 .4em var(--body-font, sans-serif); letter-spacing: normal; margin-left: .14em; }
+.about-content p { margin: 2em auto; text-wrap: balance; }
+#about-github { display: flex; width: fit-content; margin: .7em auto; align-items: center; gap: 7px; color: inherit; text-underline-offset: 4px; }
 #delete-meter { display: flex; align-items: center; gap: 8px; flex: 1 0 auto; font-size: .9em; }
 #delete-meter progress { width: min(130px, 15vw); accent-color: var(--brand-hexagon); }
 @media (max-width: 750px) { .notification-bar:has(#delete-meter:not([hidden])) #sync-status { display: none; } #delete-meter { flex-wrap: wrap; gap: 4px; } }

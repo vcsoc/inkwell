@@ -127,6 +127,12 @@ window.InkwellRules = (() => {
   byId('cancel-rule').onclick = showList;
   byId('close-rules').onclick = () => { if (!busy) dialog.close(); };
   dialog.oncancel = event => { if (busy) event.preventDefault(); };
+  byId('about-github').onclick = async event => {
+    event.preventDefault();
+    byId('about-error').textContent = '';
+    try { await window.__TAURI__.core.invoke('open_external_link', { url: event.currentTarget.href }); }
+    catch (error) { byId('about-error').textContent = String(error); }
+  };
   const tabs = [...dialog.querySelectorAll('[role=tab]')];
   function activate(tab) {
     for (const item of tabs) {
@@ -159,6 +165,9 @@ window.InkwellRules = (() => {
     showList(); list.replaceChildren();
     window.InkwellLocations?.settings(byId('locations-panel'));
     window.InkwellTheme.mount(byId('appearance-panel'));
+    window.__TAURI__.core.invoke('plugin:app|version').then(version => {
+      byId('about-version').textContent = 'Version ' + version;
+    }).catch(() => { byId('about-version').textContent = 'Version unavailable'; });
     dialog.showModal();
     activate(sender || runMode ? byId('email-rules') : tabs[0]);
     await manage('list');

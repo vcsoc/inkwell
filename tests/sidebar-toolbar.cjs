@@ -28,6 +28,8 @@ const { app } = require('../src-tauri/tauri.conf.json');
       window.__TAURI__ = { core: { Channel: class {}, invoke: async (command, args) => {
         const f = window.fixture;
         switch (command) {
+          case 'plugin:app|version': return '1.2.3';
+          case 'open_external_link': f.external = args.url; return;
           case 'gmail_account': {
             const { action, email, uid } = args.request;
             const saved = f.google ||= [];
@@ -267,6 +269,10 @@ const { app } = require('../src-tauri/tauri.conf.json');
     await page.getByRole('menuitem', { name: 'Find all from sender' }).click();
     await page.waitForFunction(() => window.fixture.messages.at(-1).search === 'from:sender@example.test' && window.fixture.messages.at(-1).scope === 'all');
     await page.locator('#open-settings').click();
+    await page.getByRole('tabpanel', { name: 'About' }).getByText('Version 1.2.3').waitFor();
+    await page.locator('#about-github').click();
+    await page.waitForFunction(() => window.fixture.external === 'https://github.com/vcsoc');
+    await page.getByRole('tab', { name: 'Appearance' }).click();
     await page.getByRole('tabpanel', { name: 'Appearance' }).getByLabel('Theme preset').waitFor();
     await page.getByRole('tab', { name: 'Plugins' }).click();
     await button('Open Inkwell Assistant').click();
