@@ -402,7 +402,8 @@
     function bindMessage(anchor, message, actions) {
       bind(anchor, 'Message actions', () => {
         const a = resolve(actions);
-        if (a.bulk) return [a.bulk];
+        const category = a.changeCategory ? [action('Change category', a.changeCategory)] : [];
+        if (a.bulk) return [a.bulk, category];
         const again = a.moveAgain && typeof a.moveAgain === 'object' ? a.moveAgain : null;
         const quick = (label, handler, fallback, icon) => action(label, handler, fallback, { icon });
         const mark = [action('As Read', a.markRead, providerUnsupported), action('As Unread', a.markUnread, providerUnsupported),
@@ -418,7 +419,7 @@
           [action(again?.label ? `Move to "${again.label}" Again` : 'Move to Last Folder Again', again?.run || a.moveAgain, 'No previous move destination is available for this message.'),
             destinationMenu('Move To', a.move), destinationMenu('Copy To', a.copy), submenu('Tag', a.tag, providerUnsupported),
             submenu('Mark', mark), submenu('Organize', a.organize, 'No organization actions are available.')],
-          [action('Unsubscribe', a.unsubscribe), action('Save As...', a.saveAs), action('Print...', a.print)],
+          [...category, action('Unsubscribe', a.unsubscribe), action('Save As...', a.saveAs), action('Print...', a.print)],
         ];
       });
     }

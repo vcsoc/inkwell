@@ -34,6 +34,35 @@ window.InkwellAssistant = (() => {
     const email = senderIdentity(item.sender).email.toLowerCase();
     return email && JSON.stringify([item.outlook_account || 'local', email]);
   }
+  let dragged = null;
+  function endDrag() {
+    dragged = null;
+    get('rows').querySelectorAll('.drop-target').forEach(el => el.classList.remove('drop-target'));
+  }
+  function bindColumn(blade, name) {
+    blade.ondragover = event => {
+      if (!dragged || dragged.name === name) return;
+      event.preventDefault();
+      event.dataTransfer.dropEffect = 'move';
+      blade.classList.add('drop-target');
+    };
+    blade.ondragleave = event => {
+      if (!blade.contains(event.relatedTarget)) blade.classList.remove('drop-target');
+    };
+    blade.ondrop = event => {
+      if (!dragged || dragged.name === name) return;
+      event.preventDefault();
+      const next = { ...overrides, [dragged.item.identity]: name };
+      endDrag();
+      try { localStorage.setItem('inkwell.assistant.corrections', JSON.stringify(next)); }
+      catch { reportOperation('Could not save this category change.'); return; }
+      overrides = next;
+      blade.open = true;
+      resetSelection();
+      drawGroups(sourceGroups);
+      reportOperation(`Assistant category changed to ${name}.`);
+    };
+  }
   function correct(item, name) {
     const modal = get('category-edit'), choice = get('category-choice'), remember = get('category-remember');
     const sender = senderKey(item);
@@ -75,6 +104,7 @@ window.InkwellAssistant = (() => {
     switchPanel(next);
   }
   function leave() {
+    endDrag();
     document.body.classList.remove('assistant-board');
     clearTimeout(analysisTimer);
     clearInterval(clock);
@@ -104,6 +134,7 @@ window.InkwellAssistant = (() => {
         blade = document.createElement('details'); blade.open = true;
         blade.className = 'assistant-category'; blade.dataset.name = group.name;
         blade.style.setProperty('--category', shades[group.name] || shades.Other);
+        bindColumn(blade, name);
         blade.append(document.createElement('summary'), document.createElement('div'));
         parent.append(blade);
       }
@@ -124,14 +155,17 @@ window.InkwellAssistant = (() => {
           const existing = old.get(String(item.id));
           const version = JSON.stringify(item);
           if (existing?.assistantVersion === version) { list.append(existing); continue; }
-          const card = makeRow(item);
+          const card = makeRow(item, () => correct(item, name));
           card.assistantVersion = version;
-          const feedback = document.createElement('button');
-          feedback.type = 'button'; feedback.className = 'correct-category';
-          feedback.textContent = 'Change category';
-          feedback.title = `Correct ${name} classification`;
-          feedback.onclick = () => correct(item, name);
-          card.append(feedback);
+          const row = card.querySelector('.mail-row');
+          row.draggable = true;
+          row.ondragstart = event => {
+            if (!board || !item.identity) { event.preventDefault(); return; }
+            dragged = { item, name };
+            event.dataTransfer.effectAllowed = 'move';
+            event.dataTransfer.setData('text/plain', 'Inkwell category');
+          };
+          row.ondragend = endDrag;
           list.append(card);
         }
         limit += batch.length;

@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.10
+
+- Drag Assistant cards between categories or right-click to change category. Align board actions with the date and remove the right and bottom card borders.
+
 ## 0.2.9
 
 - Automatically suggest locations and presets while typing. Accept latitude and longitude in Location, show a copyable coordinate label and zoom the map with the mouse wheel.

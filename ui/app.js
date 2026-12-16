@@ -494,7 +494,7 @@ function showSubscription(row, data) {
 window.addEventListener('inkwell-unsubscribed', () => {
   for (const row of $('rows').querySelectorAll('.mail-row')) showSubscription(row, messageRows.get(row));
 });
-function mailRow(data) {
+function mailRow(data, changeCategory = null) {
   const row = element('button', null, 'mail-row');
   row.type = 'button';
   if (data.unread) row.classList.add('unread');
@@ -510,9 +510,10 @@ function mailRow(data) {
   row.setAttribute('aria-pressed', 'false');
   mailMenus?.bindMessage(row, data, () => {
     const actions = messageActions(data, row);
+    if (typeof changeCategory === 'function') actions.changeCategory = changeCategory;
     const root = selectionRoot(row);
     if (!selectedMail.has(root) || (selectedMail.size === 1 && root.closest('.mail-thread'))) return actions;
-    return { bulk: [...bulkCommands(), { label: 'Create rule', run: actions.createRule }] };
+    return { bulk: [...bulkCommands(), { label: 'Create rule', run: actions.createRule }], changeCategory: actions.changeCategory };
   });
   const card = element('div', null, 'mail-card');
   const actions = element('div', null, 'mail-row-actions');
