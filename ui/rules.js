@@ -5,6 +5,7 @@ window.InkwellRules = (() => {
   const list = byId('rules-list'), status = byId('rule-status'), create = byId('new-rule');
   let folders = [], editing = null, busy = false, running = false;
   const runner = byId('rule-runner'), folderSelect = byId('rule-folder'), runAll = byId('run-rules');
+  const bar = byId('rule-progress');
   async function run(rule = null) {
     if (busy || running) return;
     const folder = folderSelect.value, subfolders = byId('rule-subfolders').checked;
@@ -14,19 +15,36 @@ window.InkwellRules = (() => {
     status.textContent = `Running rules on ${label}…`;
     reportOperation(status.textContent);
     try {
-      const result = await window.__TAURI__.core.invoke('run_mail_rules', { folder, subfolders, ruleId: rule?.id ?? null });
+      bar.hidden = false;
+      bar.removeAttribute('value');
+      const progress = new window.__TAURI__.core.Channel();
+      progress.onmessage = ([done,total]) => {
+        if (!total) return;
+        bar.max = total;
+        bar.value = done;
+        status.textContent = 'Running rules on ' + label + ' · ' + done + ' of ' + total;
+      };
+      const result = await window.__TAURI__.core.invoke('run_mail_rules', { folder, subfolders, ruleId: rule?.id ?? null, progress });
+      bar.value = bar.max;
       status.textContent = `${result.matched} matched · ${result.changed} changed · ${result.failed} failed. ${result.errors.join(' ')}`;
       if (result.changed) {
         if (state.view === 'mail' || state.view === 'search') { clearReader(); void refresh(); }
         else void refreshFolderBadges();
       }
     } catch (error) { status.textContent = String(error); }
-    finally { running = false; runner.inert = list.inert = false; create.disabled = !folders.length; reportOperation(status.textContent); }
+    finally { bar.hidden = true; running = false; runner.inert = list.inert = false; create.disabled = !folders.length; reportOperation(status.textContent); }
   }
   runAll.onclick = () => void run();
   function action(label, callback) {
     const el = document.createElement('button');
-    el.type = 'button'; el.textContent = label; el.onclick = callback;
+    const paths = {
+      'Run this rule': 'M6 3l14 9-14 9z', Disable: 'M6 4h4v16H6zM14 4h4v16h-4z',
+      Enable: 'M4 12l5 5L20 6', Edit: 'M4 16L17 3l4 4L8 20l-5 1zM14 6l4 4', Delete: navPaths.trash,
+    };
+    el.type = 'button'; el.title = label; el.onclick = callback;
+    el.className = 'mini-tool';
+    el.setAttribute('aria-label', label);
+    el.append(lineIcon(paths[label], 'action-icon'));
     return el;
   }
   function destinations(selected) {
@@ -74,7 +92,9 @@ window.InkwellRules = (() => {
         action('Edit', () => edit(rule)), action('Delete', () => {
           if (window.confirm(`Delete “${rule.name}” and cancel pending actions?`)) void manage('delete', rule);
         }));
-      row.append(title, info, controls);
+      const header = document.createElement('header');
+      header.append(title, controls);
+      row.append(header, info);
       if (rule.pending || rule.failed) {
         const note = document.createElement('p');
         note.textContent = `${rule.pending} pending · ${rule.failed} failed. ${rule.last_error || ''}`;

@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.2.15
+
+- Put Overview first with Dashboard and Assistant tabs, selectable Inbox or Assistant startup, and unread and date filters for classified mail.
+- Add compact rule actions and live progress for manual runs.
+
 ## 0.2.14
 
 - Rename the Inkwell Assistant Model tab to Settings.

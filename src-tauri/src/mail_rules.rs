@@ -356,8 +356,9 @@ pub fn run(
     folder: &str,
     subfolders: bool,
     rule_id: Option<i64>,
+    progress: impl FnMut(usize, usize),
 ) -> Result<RunReport, String> {
-    run_with(path, folder, subfolders, rule_id, |action| {
+    run_with(path, folder, subfolders, rule_id, progress, |action| {
         send_outlook(path, action)
     })
 }
@@ -367,6 +368,7 @@ fn run_with(
     folder: &str,
     subfolders: bool,
     rule_id: Option<i64>,
+    mut progress: impl FnMut(usize, usize),
     mut send: impl FnMut(&OutlookMailAction) -> Result<(), String>,
 ) -> Result<RunReport, String> {
     let mut db = db(path)?;
@@ -433,6 +435,7 @@ fn run_with(
         matched: matches.len(),
         ..Default::default()
     };
+    progress(0, report.matched);
     for (rule, id, key) in matches {
         let current = db.query_row(
             "SELECT EXISTS(SELECT 1 FROM messages m JOIN accounts a ON a.id=m.account_id
@@ -472,6 +475,7 @@ fn run_with(
                 }
             }
         }
+        progress(report.changed + report.failed, report.matched);
     }
     if report.matched > 0
         && let Ok(tx) = db.transaction()
@@ -596,13 +600,13 @@ mod tests {
             manage(&path, "save", Some(rule)).unwrap();
         }
         assert_eq!(
-            run_with(&path, "inbox", true, Some(1), |_| panic!())
+            run_with(&path, "inbox", true, Some(1), |_, _| {}, |_| panic!())
                 .unwrap()
                 .matched,
             0
         );
         assert!(telemetry(&path).unwrap()[0]["last_run"].is_null());
-        let empty = run_with(&path, "trash", false, Some(3), |_| panic!()).unwrap();
+        let empty = run_with(&path, "trash", false, Some(3), |_, _| {}, |_| panic!()).unwrap();
         assert_eq!(empty.matched, 0);
         let checked = telemetry(&path).unwrap();
         assert!(checked[2]["last_run"].is_i64());
@@ -615,35 +619,49 @@ mod tests {
             ("local-4", false, 1),
             ("local-4", true, 2),
         ] {
-            let report = run_with(&path, folder, nested, Some(3), |op| {
-                assert!(matches!(op, OutlookMailAction::SetRead { read: true, .. }));
-                Ok(())
-            })
+            let report = run_with(
+                &path,
+                folder,
+                nested,
+                Some(3),
+                |_, _| {},
+                |op| {
+                    assert!(matches!(op, OutlookMailAction::SetRead { read: true, .. }));
+                    Ok(())
+                },
+            )
             .unwrap();
             assert_eq!(report.changed, count);
         }
-        let report = run_with(&path, "inbox", true, None, |op| {
-            let OutlookMailAction::SetFlagged { ids, flagged: true } = op else {
-                panic!()
-            };
-            assert!((1..=59).contains(&ids[0]));
-            if ids[0] == 1 {
-                let active = telemetry(&path).unwrap();
-                assert_eq!(active[1]["running"], true);
-                assert_eq!(active[1]["matched"], 59);
-                assert_eq!(active[0]["running"], false);
-                return Err("Denied".into());
-            }
-            assert_eq!(
-                db.execute(
-                    "UPDATE messages SET folder='trash' WHERE id=? AND folder!='trash'",
-                    [ids[0]]
-                )
-                .unwrap(),
-                1
-            );
-            Ok(())
-        })
+        let report = run_with(
+            &path,
+            "inbox",
+            true,
+            None,
+            |_, _| {},
+            |op| {
+                let OutlookMailAction::SetFlagged { ids, flagged: true } = op else {
+                    panic!()
+                };
+                assert!((1..=59).contains(&ids[0]));
+                if ids[0] == 1 {
+                    let active = telemetry(&path).unwrap();
+                    assert_eq!(active[1]["running"], true);
+                    assert_eq!(active[1]["matched"], 59);
+                    assert_eq!(active[0]["running"], false);
+                    return Err("Denied".into());
+                }
+                assert_eq!(
+                    db.execute(
+                        "UPDATE messages SET folder='trash' WHERE id=? AND folder!='trash'",
+                        [ids[0]]
+                    )
+                    .unwrap(),
+                    1
+                );
+                Ok(())
+            },
+        )
         .unwrap();
         assert_eq!((report.matched, report.changed, report.failed), (59, 58, 1));
         assert_eq!(report.errors, ["Denied"]);

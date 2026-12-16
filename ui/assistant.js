@@ -95,12 +95,13 @@ window.InkwellAssistant = (() => {
       get(panel).hidden = section !== name;
       get(`assistant-${name}`).setAttribute('aria-pressed', String(section === name));
     }
+    get('group-filters').hidden = next !== 'mail';
     get('rows').hidden = next !== 'mail';
     get('index').scrollTop = 0;
   }
   function show(next) {
     if (get('rules-dialog').open) get('rules-dialog').close();
-    if (!mounted()) document.querySelector('#sections [data-view="assistant"]').click();
+    if (!mounted()) get('assistant-tab').click();
     switchPanel(next);
   }
   function leave() {
@@ -118,10 +119,57 @@ window.InkwellAssistant = (() => {
     void analyze('status');
     void settings('get');
   }
+  const unread = get('only-unread'), period = get('group-time');
+  function refilter() {
+    resetSelection();
+    drawGroups(sourceGroups);
+  }
+  unread.onclick = () => {
+    const active = unread.getAttribute('aria-pressed') !== 'true';
+    unread.setAttribute('aria-pressed', String(active));
+    unread.title = active ? 'Show all messages' : 'Show unread only';
+    refilter();
+  };
+  period.onchange = () => {
+    const label = period.selectedOptions[0].textContent;
+    get('time-tool').title = period.title = 'Timeframe: ' + label;
+    get('time-tool').classList.toggle('filtered', period.value !== 'all');
+    refilter();
+  };
+  function dateRange() {
+    const start = new Date();
+    start.setHours(0,0,0,0);
+    const end = new Date(start);
+    end.setDate(end.getDate() + 1);
+    switch (period.value) {
+      case 'week': case 'previous':
+        start.setDate(start.getDate() - (start.getDay() + 6) % 7);
+        if (period.value === 'previous') {
+          end.setTime(start.getTime());
+          start.setDate(start.getDate() - 7);
+        }
+        break;
+      case 'month': start.setDate(1); break;
+      case 'quarter': {
+        const day = start.getDate();
+        start.setMonth(start.getMonth() - 2, 0);
+        start.setDate(Math.min(day, start.getDate()));
+        break;
+      }
+    }
+    return [+start, +end];
+  }
   function drawGroups(groups) {
+    const [start,end] = dateRange();
+    const unreadOnly = unread.getAttribute('aria-pressed') === 'true';
     sourceGroups = groups;
     const grouped = new Map(groups.map(group => [group.name, []]));
     for (const group of groups) for (const item of group.rows) {
+      if (unreadOnly && !item.unread) continue;
+      if (period.value !== 'all') {
+        const date = Date.parse(item.date);
+        if (!(date >= start && date < end)) continue;
+      }
       const rule = overrides[senderKey(item)];
       const label = overrides[item.identity] || (rule && Date.parse(item.date) >= rule.since ? rule.name : null);
       (grouped.get(label) || grouped.get(group.name)).push(item);

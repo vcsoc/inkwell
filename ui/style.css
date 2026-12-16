@@ -145,7 +145,25 @@ body[data-view='assistant'] #status:empty { display: none; }
 #assistant-jobs button { min-height: 29px; padding: 3px 8px; }
 @media (max-width: 680px) { #assistant-monitor { max-width: 45vw; overflow: hidden; text-overflow: ellipsis; } }
 #rules-list .record { padding-block: var(--gap); }
-#rules-list strong { color: var(--foreground); }
+#rules-list strong { color: var(--foreground); min-width: 0; }
+#rules-list header, .page-caption, #group-filters, #overview-tabs { display: flex; align-items: center; gap: 5px; }
+#rules-list header { justify-content: space-between; }
+#rules-list header .theme-actions { margin: 0; flex: none; gap: 3px; }
+#rule-progress { width: 100%; height: 9px; accent-color: var(--brand-hexagon); }
+.page-caption { min-width: 0; margin-bottom: 8px; }
+.page-caption h1 { margin: 0; overflow-wrap: anywhere; }
+#overview-tabs button { padding: 4px 8px; font-size: .9rem; }
+#overview-tabs button[aria-pressed=true] { box-shadow: inset 0 -2px var(--brand-hexagon); }
+#group-filters { margin-left: auto; }
+body .mini-tool { position: relative; display: inline-grid; place-items: center; width: 30px; height: 30px; flex: none; padding: 0; cursor: pointer; border: 0; border-radius: 6px; background: transparent; color: #62aff1; }
+.mini-tool svg { width: 18px; height: 18px; }
+body .mini-tool:is(:hover,:focus-within,[aria-pressed=true],.filtered) { background: color-mix(in srgb, currentColor 17%, transparent); }
+body .mini-tool:is([aria-pressed=true],.filtered) { box-shadow: inset 0 -2px currentColor; }
+#time-tool select { position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0; padding: 0; cursor: pointer; }
+#time-tool, #start-page, .mini-tool[title=Disable] { color: #e9ad53; }
+.mini-tool[title='Run this rule'], .mini-tool[title=Enable] { color: #37bf99; }
+.mini-tool[title=Delete] { color: #ed737d; }
+@media (max-width: 720px) { .view-header { flex-wrap: wrap; } }
 nav { display: grid; gap: 4px; margin: 8px 0 16px; }
 nav button { position: relative; text-align: left; min-height: var(--nav-height); border-color: transparent; background: transparent; color: inherit; font-weight: 500; }
 nav button:hover, nav button[aria-current='true'], nav button[aria-pressed='true'] { background: var(--sidebar-accent); color: var(--sidebar-accent-foreground); }

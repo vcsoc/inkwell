@@ -239,7 +239,7 @@ function select(view, folder, options = {}) {
   syncButton.title = target ? 'Sync this Outlook folder' : 'Sync Outlook folders';
   syncButton.setAttribute('aria-label', syncButton.title);
   for (const button of $('sections').querySelectorAll('button')) {
-    button.setAttribute('aria-pressed', String(button.dataset.view === view));
+    button.setAttribute('aria-pressed', String(button.dataset.view === (view === 'assistant' ? 'admin' : view)));
   }
   clearReader();
   document.body.dataset.view = view;
@@ -690,12 +690,17 @@ async function load() {
   $('mail-tail-status').textContent = '';
   const { view, folder, search, scope } = state;
   const offset = 0;
+  $('overview-tabs').hidden = !['admin','assistant'].includes(view);
+  $('dashboard-tab').setAttribute('aria-pressed', String(view === 'admin'));
+  $('assistant-tab').setAttribute('aria-pressed', String(view === 'assistant'));
+  home.hidden = view !== 'assistant' && !(view === 'mail' && (folder === 'inbox' || state.folders.some(f => f.key === folder && f.role === 'inbox')));
+  updateHome();
   $('assistant-page').hidden = view !== 'assistant';
   $('mail-tabs').hidden = ['assistant', 'admin'].includes(view) || !mailTabs.size;
   window.InkwellAdmin?.leave();
   if (view === 'admin') {
     window.InkwellAssistant.leave();
-    $('title').textContent = 'Admin dashboard';
+    $('title').textContent = 'Overview';
     $('status').textContent = '';
     $('rows').replaceChildren();
     $('index').scrollTop = 0;
@@ -1488,4 +1493,32 @@ async function appendMailPage() {
 window.addEventListener('inkwell-draft-saved', () => {
   if (state.view === 'mail' && state.folder === 'drafts') { clearReader(); void load(); }
 });
+const home = $('start-page');
+let startup = 'mail';
+try {
+  const saved = localStorage.getItem('inkwell.home');
+  if (saved === 'assistant') startup = saved;
+  else if (remoteFolderId(saved || '')) { startup = saved; state.folder = saved; }
+} catch {}
+function homeKey() {
+  return state.view === 'mail' && remoteFolderId(state.folder) ? state.folder : state.view;
+}
+function updateHome() {
+  const active = startup === homeKey();
+  home.setAttribute('aria-pressed', String(active));
+  home.title = active ? 'Current start page' : 'Set as start page';
+  home.setAttribute('aria-label', home.title);
+}
+home.onclick = () => {
+  try { localStorage.setItem('inkwell.home', homeKey()); }
+  catch { reportOperation('Could not save start page.'); return; }
+  startup = homeKey();
+  updateHome();
+};
+$('dashboard-tab').onclick = () => select('admin');
+$('assistant-tab').onclick = () => select('assistant');
+home.append(lineIcon('M2 11L12 3l10 8M5 9v12h5v-7h4v7h5V9', 'action-icon'));
+$('only-unread').append(lineIcon('M14 5H2v15h20v-8M2 6l10 8 5-4M22 5a3 3 0 1 1-6 0 3 3 0 1 1 6 0', 'action-icon'));
+$('time-tool').prepend(lineIcon(navPaths.calendar, 'action-icon'));
+if (startup === 'assistant') select('assistant');
 void refresh();

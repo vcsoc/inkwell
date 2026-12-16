@@ -211,13 +211,20 @@ async fn manage_mail_rules(
 
 #[tauri::command]
 async fn run_mail_rules(
+    webview: tauri::Webview,
+    progress: Option<tauri::ipc::JavaScriptChannelId>,
     folder: String,
     subfolders: bool,
     rule_id: Option<i64>,
 ) -> Result<mail_rules::RunReport, String> {
     tauri::async_runtime::spawn_blocking(move || {
         let path = workspace_database().ok_or_else(|| StoreError::Missing.to_string())?;
-        mail_rules::run(&path, &folder, subfolders, rule_id)
+        let stream = progress.map(|id| id.channel_on(webview));
+        mail_rules::run(&path, &folder, subfolders, rule_id, |done, total| {
+            if let Some(channel) = &stream {
+                let _ = channel.send((done, total));
+            }
+        })
     })
     .await
     .map_err(|_| "Email rule worker stopped. Check Outlook before retrying.".to_string())?
